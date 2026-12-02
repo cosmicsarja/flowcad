@@ -77,7 +77,7 @@ import json as _json
 import threading as _threading
 
 _STORE_LOCK = _threading.Lock()
-_STORE_PATH = Path("./tmp/local_projects.json")
+_STORE_PATH = WORK_DIR / "local_projects.json"
 
 
 def _store_load() -> dict:
@@ -565,12 +565,14 @@ def reroute_project(project_id: str):
 
     Called by the frontend's "Auto-Layout" button in the PCB view.
     """
-    # Load the existing project to get design_state
-    rows = db.select("projects", {"id": project_id})
-    if not rows:
+    # Load the existing project (memory first, then Supabase)
+    row = _mem_get(project_id)
+    if row is None:
+        rows = db.select("projects", {"id": project_id})
+        if rows:
+            row = rows[0]
+    if row is None:
         raise HTTPException(404, detail="Project not found")
-
-    row = rows[0]
     design_state: dict = row.get("design_state") or {}
 
     if not design_state:

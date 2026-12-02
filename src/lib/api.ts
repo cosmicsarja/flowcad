@@ -15,8 +15,11 @@ export const API_BASE: string = (() => {
   // Vite exposes VITE_* vars through import.meta.env at build time
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const env = (import.meta as any).env as Record<string, string> | undefined;
-  const fromEnv = env?.['VITE_API_URL'];
-  if (fromEnv && fromEnv.trim() !== "") return fromEnv.replace(/\/$/, "");
+  const fromEnv = env?.['VITE_API_URL']?.trim();
+  if (fromEnv) {
+    const withProtocol = /^https?:\/\//i.test(fromEnv) ? fromEnv : `https://${fromEnv}`;
+    return withProtocol.replace(/\/$/, "");
+  }
   // Fallback for SSR / Jest where import.meta.env is unavailable
   return "http://127.0.0.1:8000";
 })();
@@ -37,10 +40,13 @@ export const GENERATE_TIMEOUT_MS = 5 * 60 * 1_000;
 export class ApiNetworkError extends Error {
   readonly kind = "network" as const;
   constructor(url: string, cause?: unknown) {
+    const isLocal = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?/i.test(url);
+    const hint = isLocal
+      ? `Make sure the backend is running:\n  cd backend && uvicorn main:app --reload --port 8000`
+      : `Make sure your Render backend is awake and VITE_API_URL is set in Vercel.`;
     super(
       `Cannot reach FlowCAD backend at ${url}.\n` +
-        `Make sure the backend is running:\n` +
-        `  cd backend && uvicorn main:app --reload --port 8000\n` +
+        hint +
         (cause instanceof Error ? `\nBrowser detail: ${cause.message}` : ""),
     );
     this.name = "ApiNetworkError";

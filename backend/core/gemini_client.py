@@ -96,7 +96,7 @@ def _raw_call(model: str, system: str, user: str, token_limit: int) -> str:
             "temperature": 0.1,
         },
     }
-    resp = _SESSION.post(url, params={"key": _api_key()}, json=payload, timeout=12)
+    resp = _SESSION.post(url, params={"key": _api_key()}, json=payload, timeout=30)
 
     # Handle HTTP errors
     if resp.status_code == 401:

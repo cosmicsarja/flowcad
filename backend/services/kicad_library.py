@@ -8,8 +8,11 @@ from typing import Dict, List, Any, Optional
 
 logger = logging.getLogger(__name__)
 
-# Hardcoded for Mac default install. In production, this would be an env var.
-KICAD_SYM_DIR = os.environ.get("KICAD_SYMBOL_LIBS", "/Applications/KiCad/KiCad.app/Contents/SharedSupport/symbols")
+# Default to macOS KiCad path, falling back to standard Linux KiCad path (Render/Docker)
+_DEFAULT_SYM_DIR = "/Applications/KiCad/KiCad.app/Contents/SharedSupport/symbols"
+if not os.path.exists(_DEFAULT_SYM_DIR) and os.path.exists("/usr/share/kicad/symbols"):
+    _DEFAULT_SYM_DIR = "/usr/share/kicad/symbols"
+KICAD_SYM_DIR = os.environ.get("KICAD_SYMBOL_LIBS", _DEFAULT_SYM_DIR)
 INDEX_FILE = Path(__file__).parent.parent / "component_library" / "kicad_index.json"
 CURATED_LIB_FILE = Path(__file__).parent.parent / "component_library" / "components.json"
 

@@ -199,6 +199,11 @@ def _export_glb(pcb_path: str, glb_path: str) -> None:
         "KICAD10_3DMODEL_DIR",
         "/Applications/KiCad/KiCad.app/Contents/SharedSupport/3dmodels"
     )
+    if not os.path.exists(model_dir):
+        for candidate in ("/usr/share/kicad/3dmodels", "/usr/share/kicad/3dmodels/packages3d"):
+            if os.path.exists(candidate):
+                model_dir = candidate
+                break
     cmd = [
         KICAD_CLI, "pcb", "export", "glb",
         "-D", f"KICAD10_3DMODEL_DIR={model_dir}",
