@@ -384,10 +384,6 @@ def _compute_layout(
     placement: list[PlacedComponent] = []
     ref_to_comp: dict[str, PlacedComponent] = {}
 
-    margin = 3.0
-    col_gap = 2.0
-    row_gap = 2.0
-
     # Group by category: connectors → left, ICs/MCUs → centre, passives → right
     connectors, ics, passives, others = [], [], [], []
     for c in comps:
@@ -396,50 +392,59 @@ def _compute_layout(
         r = ref.upper()
         if r.startswith(("J", "P", "CON")):
             connectors.append(c)
-        elif r.startswith("U") or "IC" in pkg.upper() or "QFN" in pkg.upper() or "SOIC" in pkg.upper():
+        elif r.startswith("U") or "IC" in pkg.upper() or "QFN" in pkg.upper() or "SOIC" in pkg.upper() or "WROOM" in pkg.upper() or "MODULE" in pkg.upper():
             ics.append(c)
         elif r.startswith(("R", "C", "L", "D")):
             passives.append(c)
         else:
             others.append(c)
 
-    def place_column(items: list[dict], col_x: float) -> None:
+    # Assign columns sequentially left-to-right using actual column widths (zero overlap)
+    margin = 7.0
+    col_gap = 3.0
+    row_gap = 2.5
+
+    def place_group(items: list[dict], start_x: float) -> float:
+        """Place items in vertical columns starting at start_x; returns next free x."""
+        if not items:
+            return start_x
+        col_x = start_x
         y = margin
+        col_max_w = 0.0
         for c in items:
             ref = c.get("ref", c.get("node_id", "U?"))
             pkg = c.get("package", c.get("footprint", "0603"))
             cw, ch, *_ = _pkg_geo(pkg)
-            
-            # Ensure we don't place outside the board bounds
+
+            if y + ch > h - margin and y > margin:
+                col_x += col_max_w + col_gap
+                y = margin
+                col_max_w = 0.0
+
             safe_x = min(max(col_x, margin), max(margin, w - cw - margin))
             safe_y = min(max(y, margin), max(margin, h - ch - margin))
-            
+
             pc = PlacedComponent(
                 ref=ref,
                 name=c.get("name", ref),
                 footprint=c.get("footprint", pkg),
-                x_mm=safe_x,
-                y_mm=safe_y,
+                x_mm=round(safe_x, 3),
+                y_mm=round(safe_y, 3),
                 w_mm=cw,
                 h_mm=ch,
             )
             placement.append(pc)
             ref_to_comp[ref] = pc
+            col_max_w = max(col_max_w, cw)
             y += ch + row_gap
-            if y + ch > h - margin:
-                col_x += cw + col_gap * 3
-                y = margin
 
-    # Assign columns left-to-right to prevent overlap, keeping within board
-    conn_col = margin
-    ic_col   = conn_col + 15.0
-    pas_col  = ic_col + 25.0
-    oth_col  = pas_col + 15.0
+        return col_x + col_max_w + col_gap * 1.5
 
-    place_column(connectors, conn_col)
-    place_column(ics,        ic_col)
-    place_column(passives,   pas_col)
-    place_column(others,     oth_col)
+    next_x = margin
+    next_x = place_group(connectors, next_x)
+    next_x = place_group(ics,        next_x)
+    next_x = place_group(passives,   next_x)
+    place_group(others,              next_x)
 
     # ── Net index ─────────────────────────────────────────────────────────
     net_index: dict[str, list[str]] = {}
@@ -456,11 +461,46 @@ def _compute_layout(
     # ── Trace widths ──────────────────────────────────────────────────────
     trace_widths: dict[str, float] = dict(_NET_CLASS_WIDTH)
 
+    # ── Pads (generated before routing so traces snap to real pads) ─────────
+    pads: list[Pad] = []
+    pads_by_ref: dict[str, list[Pad]] = {}
+    for c in comps:
+        ref = c.get("ref", c.get("node_id", "U?"))
+        pkg = c.get("package", c.get("footprint", "0603"))
+        cw, ch, pw, ph, n_pads = _pkg_geo(pkg)
+        comp = ref_to_comp.get(ref)
+        if not comp:
+            continue
+        n_rows = max(1, math.ceil(n_pads / 2))
+        for i in range(n_pads):
+            side = i % 2  # alternating left/right sides
+            row = i // 2
+            px = comp.x_mm + (pw / 2 if side == 0 else cw - pw / 2)
+            if n_pads <= 2:
+                py = comp.y_mm + ch / 2
+            elif n_rows == 1:
+                py = comp.y_mm + ch / 2
+            else:
+                usable_h = max(0.2, ch - ph)
+                py = comp.y_mm + ph / 2 + usable_h * (row / (n_rows - 1))
+            pad_obj = Pad(
+                ref=ref,
+                pad_num=i + 1,
+                x_mm=round(px, 3),
+                y_mm=round(py, 3),
+                w_mm=pw,
+                h_mm=ph,
+                net="",
+            )
+            pads.append(pad_obj)
+            pads_by_ref.setdefault(ref, []).append(pad_obj)
+
     # ── Routing ──────────────────────────────────────────────────────────
     routing: list[RouteSegment] = []
     vias: list[Via] = []
+    pad_cursor: dict[str, int] = {}
 
-    for nr in nets_raw:
+    for idx, nr in enumerate(nets_raw):
         net_name = nr.get("net", nr.get("name", ""))
         from_ref = nr.get("from_ref", nr.get("from", ""))
         to_ref   = nr.get("to_ref",   nr.get("to",   ""))
@@ -475,14 +515,30 @@ def _compute_layout(
         nc = _net_class(net_name)
         tw = _NET_CLASS_WIDTH.get(nc, 0.2)
 
-        # Centre points
-        x1 = fa.x_mm + fa.w_mm / 2
-        y1 = fa.y_mm + fa.h_mm / 2
-        x2 = ta.x_mm + ta.w_mm / 2
-        y2 = ta.y_mm + ta.h_mm / 2
+        # Pick distinct pads on source & target so parallel nets don't overlap
+        f_pads = pads_by_ref.get(from_ref, [])
+        t_pads = pads_by_ref.get(to_ref, [])
+        if f_pads:
+            fi = pad_cursor.get(from_ref, 0) % len(f_pads)
+            pad_cursor[from_ref] = fi + 1
+            x1, y1 = f_pads[fi].x_mm, f_pads[fi].y_mm
+            if not f_pads[fi].net:
+                f_pads[fi].net = net_name
+        else:
+            x1, y1 = fa.x_mm + fa.w_mm / 2, fa.y_mm + fa.h_mm / 2
 
-        # Orthogonal L-route: horizontal first, then vertical
-        mx = x1 + (x2 - x1) / 2
+        if t_pads:
+            ti = pad_cursor.get(to_ref, 0) % len(t_pads)
+            pad_cursor[to_ref] = ti + 1
+            x2, y2 = t_pads[ti].x_mm, t_pads[ti].y_mm
+            if not t_pads[ti].net:
+                t_pads[ti].net = net_name
+        else:
+            x2, y2 = ta.x_mm + ta.w_mm / 2, ta.y_mm + ta.h_mm / 2
+
+        # Orthogonal L/Z-route with slight channel stagger per net index
+        stagger = ((idx % 7) - 3) * 0.6
+        mx = min(max(x1 + (x2 - x1) / 2 + stagger, 4.0), w - 4.0)
         routing.append(RouteSegment(net=net_name, x1_mm=x1, y1_mm=y1, x2_mm=mx, y2_mm=y1, width_mm=tw))
         routing.append(RouteSegment(net=net_name, x1_mm=mx, y1_mm=y1, x2_mm=mx, y2_mm=y2, width_mm=tw))
         routing.append(RouteSegment(net=net_name, x1_mm=mx, y1_mm=y2, x2_mm=x2, y2_mm=y2, width_mm=tw))
@@ -490,21 +546,6 @@ def _compute_layout(
         # Insert a via at the bend when routing crosses component bodies
         if layers >= 2 and abs(y1 - y2) > 5.0:
             vias.append(Via(x_mm=mx, y_mm=(y1 + y2) / 2, net=net_name))
-
-    # ── Pads ──────────────────────────────────────────────────────────────
-    pads: list[Pad] = []
-    for c in comps:
-        ref = c.get("ref", c.get("node_id", "U?"))
-        pkg = c.get("package", c.get("footprint", "0603"))
-        cw, ch, pw, ph, n_pads = _pkg_geo(pkg)
-        comp = ref_to_comp.get(ref)
-        if not comp:
-            continue
-        for i in range(n_pads):
-            side = i % 2  # alternating left/right sides
-            px = comp.x_mm + (pw / 2 if side == 0 else cw - pw / 2)
-            py = comp.y_mm + ph / 2 + (ch / max(1, n_pads - 1)) * i
-            pads.append(Pad(ref=ref, pad_num=i + 1, x_mm=px, y_mm=py, w_mm=pw, h_mm=ph, net=""))
 
     # ── Mounting holes ────────────────────────────────────────────────────
     mounting_holes = _corner_mounting_holes(w, h)

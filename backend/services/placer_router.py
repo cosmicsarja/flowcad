@@ -87,19 +87,23 @@ import math
 try:
     board = pcbnew.LoadBoard('{pcb_path}')
     
-    # 1. Net Classes: Set wider traces for Power nets
-    nc_power = pcbnew.NETCLASS('Power')
-    nc_power.SetTrackWidth(pcbnew.FromMM(0.5)) # Wider for power
-    nc_power.SetClearance(pcbnew.FromMM(0.2))
-    board.GetDesignSettings().GetNetClasses().Add(nc_power)
-    
-    for net in board.GetNetsByName().values():
-        name = net.GetNetname().upper()
-        if 'V' in name or 'GND' in name or 'POWER' in name:
-            net.SetNetClass(nc_power)
+    # 1. Net Classes: Set wider traces for Power nets (optional — KiCad 8+ removed GetNetClasses)
+    try:
+        nc_power = pcbnew.NETCLASS('Power')
+        nc_power.SetTrackWidth(pcbnew.FromMM(0.5)) # Wider for power
+        nc_power.SetClearance(pcbnew.FromMM(0.2))
+        ds = board.GetDesignSettings()
+        if hasattr(ds, 'GetNetClasses'):
+            ds.GetNetClasses().Add(nc_power)
+        for net in board.GetNetsByName().values():
+            name = net.GetNetname().upper()
+            if 'V' in name or 'GND' in name or 'POWER' in name:
+                net.SetNetClass(nc_power)
+    except Exception:
+        pass
             
-    # 2. Intelligent Non-Overlapping Placement
-    margin = pcbnew.FromMM(4.0)
+    # 2. Intelligent Non-Overlapping Placement (7mm margin clears corner M3 holes)
+    margin = pcbnew.FromMM(7.0)
     gap = pcbnew.FromMM(2.5)
     board_w = pcbnew.FromMM({bc.max_width_mm})
     board_h = pcbnew.FromMM({bc.max_height_mm})
@@ -124,48 +128,75 @@ try:
             others.append(fp)
             
     # Place connectors on the left edge
+    cx = margin
     cy = margin
+    conn_max_w = pcbnew.FromMM(8.0)
     for fp in connectors:
         bb = fp.GetBoundingBox()
         w = max(bb.GetWidth(), pcbnew.FromMM(5.0))
         h = max(bb.GetHeight(), pcbnew.FromMM(5.0))
-        fp.SetPosition(pcbnew.VECTOR2I(margin + w // 2, cy + h // 2))
+        if cy + h > board_h - margin and cy > margin:
+            cx += conn_max_w + gap
+            cy = margin
+            conn_max_w = w
+        conn_max_w = max(conn_max_w, w)
+        px = min(cx + w // 2, board_w - margin - w // 2)
+        py = min(cy + h // 2, board_h - margin - h // 2)
+        fp.SetPosition(pcbnew.VECTOR2I(int(px), int(py)))
         cy += h + gap
         
-    # Place ICs in the center
-    cx = pcbnew.FromMM({bc.max_width_mm} * 0.45)
-    cy = margin + pcbnew.FromMM(4.0)
+    # Place ICs in the center (after connectors)
+    ic_x = max(pcbnew.FromMM({bc.max_width_mm} * 0.42), cx + conn_max_w + gap * 2)
+    cy = margin
+    ic_max_w = pcbnew.FromMM(10.0)
     for fp in ics:
         bb = fp.GetBoundingBox()
         w = max(bb.GetWidth(), pcbnew.FromMM(8.0))
         h = max(bb.GetHeight(), pcbnew.FromMM(8.0))
-        fp.SetPosition(pcbnew.VECTOR2I(int(cx), cy + h // 2))
+        if cy + h > board_h - margin and cy > margin:
+            ic_x += ic_max_w + gap * 2
+            cy = margin
+            ic_max_w = w
+        ic_max_w = max(ic_max_w, w)
+        px = min(ic_x + w // 2, board_w - margin - w // 2)
+        py = min(cy + h // 2, board_h - margin - h // 2)
+        fp.SetPosition(pcbnew.VECTOR2I(int(px), int(py)))
         cy += h + gap * 2
         
-    # Place decoupling caps neatly flanking the ICs (never overlapping)
+    # Place decoupling caps neatly flanking the ICs (clamped inside board)
     for i, cap in enumerate(caps):
         if ics:
             target_ic = ics[i % len(ics)]
             ic_pos = target_ic.GetPosition()
+            bb = target_ic.GetBoundingBox()
+            cap_bb = cap.GetBoundingBox()
+            cw = max(cap_bb.GetWidth(), pcbnew.FromMM(2.0))
+            ch = max(cap_bb.GetHeight(), pcbnew.FromMM(2.0))
             side = -1 if (i % 2 == 0) else 1
-            offset_x = side * pcbnew.FromMM(7.0 + (i // 4) * 3.0)
-            offset_y = pcbnew.FromMM(((i % 4) - 1.5) * 4.0)
-            cap.SetPosition(pcbnew.VECTOR2I(int(ic_pos.x + offset_x), int(ic_pos.y + offset_y)))
+            offset_x = side * (bb.GetWidth() // 2 + cw // 2 + pcbnew.FromMM(2.0 + (i // 4) * 2.5))
+            offset_y = pcbnew.FromMM(((i % 4) - 1.5) * 3.5)
+            px = max(margin + cw // 2, min(int(ic_pos.x + offset_x), board_w - margin - cw // 2))
+            py = max(margin + ch // 2, min(int(ic_pos.y + offset_y), board_h - margin - ch // 2))
+            cap.SetPosition(pcbnew.VECTOR2I(int(px), int(py)))
         else:
             others.append(cap)
             
     # Place others in a neat grid on the right side
-    ox = pcbnew.FromMM({bc.max_width_mm}) - margin
+    ox = board_w - margin
     oy = margin
-    col_w = pcbnew.FromMM(8.0)
+    col_max_w = pcbnew.FromMM(6.0)
     for fp in others:
         bb = fp.GetBoundingBox()
         h = max(bb.GetHeight(), pcbnew.FromMM(3.0))
         w = max(bb.GetWidth(), pcbnew.FromMM(3.0))
-        if oy + h > board_h - margin:
-            ox -= col_w + gap
+        if oy + h > board_h - margin and oy > margin:
+            ox -= col_max_w + gap
             oy = margin
-        fp.SetPosition(pcbnew.VECTOR2I(int(ox - w // 2), int(oy + h // 2)))
+            col_max_w = w
+        col_max_w = max(col_max_w, w)
+        px = max(margin + w // 2, int(ox - w // 2))
+        py = min(int(oy + h // 2), board_h - margin - h // 2)
+        fp.SetPosition(pcbnew.VECTOR2I(int(px), int(py)))
         oy += h + gap
 
     # 3. Route Real Copper Traces Connecting Net Pads
