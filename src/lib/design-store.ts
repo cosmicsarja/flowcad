@@ -3,7 +3,16 @@ import { type Check, type ChatEntry } from "./flowcad-data";
 import { type SymKind, type BlockKind, SYM_GEO } from "./templates";
 import { supabase } from "@/integrations/supabase/client";
 import { type LayoutData, type NetlistData } from "./layout-types";
-import { API_BASE, ApiNetworkError, ApiResponseError, probeBackend, apiPost, apiGet } from "./api";
+import {
+  API_BASE,
+  ApiConfigurationError,
+  ApiNetworkError,
+  ApiResponseError,
+  GENERATE_TIMEOUT_MS,
+  probeBackend,
+  apiPost,
+  apiGet,
+} from "./api";
 
 export type Part = {
   ref: string;
@@ -743,28 +752,33 @@ export async function runGeneration(prompt: string, projectId?: string) {
   try {
     // 1. Probe health — gives a clear "can't reach server" error immediately
     const alive = await probeBackend();
+    if (!API_BASE) {
+      throw new ApiConfigurationError();
+    }
     if (!alive) {
       throw new ApiNetworkError(`${API_BASE}/health`);
     }
 
-    // 2. Fire the full pipeline generate call without awaiting its completion
-    //    We do this because Cloud Load Balancers (e.g. Render) kill requests > 100s,
-    //    but the backend processes it in the background now.
-    const generatePromise = apiPost<{ design_state?: Record<string, unknown> }>(
+    // The endpoint queues the pipeline in the backend and returns its project row immediately.
+    // Awaiting this short response lets us surface rejected requests instead of polling forever.
+    await apiPost<{ design_state?: Record<string, unknown> }>(
       `/projects/${projectId}/generate`,
-      { prompt, user_id: "dev-user" },
-    ).catch((err) => {
-      console.warn(
-        "Backend generate POST returned an error (likely a timeout), but polling continues:",
-        err,
-      );
-    });
+      { prompt },
+    );
 
     // 3. Poll backend API directly for incremental stage progress.
     //    Works in local dev without Supabase tables.
+    let generationError: string | null = null;
+    let consecutivePollFailures = 0;
     await new Promise<void>((resolve) => {
       pollTick = window.setInterval(async () => {
         if (genToken !== token) {
+          clearInterval(pollTick);
+          resolve();
+          return;
+        }
+        if (performance.now() - started >= GENERATE_TIMEOUT_MS) {
+          generationError = "The backend did not finish within five minutes. Check its logs and try again.";
           clearInterval(pollTick);
           resolve();
           return;
@@ -773,22 +787,38 @@ export async function runGeneration(prompt: string, projectId?: string) {
           const proj = await apiGet<{ status: string; design_state?: Record<string, unknown> }>(
             `/projects/${projectId}`,
           );
+          consecutivePollFailures = 0;
           if (proj.design_state) {
             const patch = applyDesignState(proj.design_state);
             set(patch);
           }
-          if (proj.status === "done" || proj.status === "failed") {
+          if (proj.status === "failed") {
+            const lastError = proj.design_state?.['last_error'];
+            generationError =
+              typeof lastError === "string" && lastError.trim()
+                ? lastError
+                : "The backend pipeline reported a failure.";
+            clearInterval(pollTick);
+            resolve();
+          } else if (proj.status === "done") {
             clearInterval(pollTick);
             resolve();
           }
-        } catch {
-          /* Backend may not have the row yet on first tick — ignore */
+        } catch (err) {
+          consecutivePollFailures += 1;
+          if (consecutivePollFailures >= 5) {
+            generationError =
+              err instanceof Error ? err.message : "Unable to read project progress from the backend.";
+            clearInterval(pollTick);
+            resolve();
+          }
         }
       }, 1000);
     });
 
     if (tick) window.clearInterval(tick);
     if (pollTick) window.clearInterval(pollTick);
+    if (generationError) throw new Error(generationError);
 
     const total = Math.round(performance.now() - started);
     revalidate({
@@ -805,7 +835,9 @@ export async function runGeneration(prompt: string, projectId?: string) {
 
     // Distinguish network failure from server-side generation failure
     let userMsg: string;
-    if (err instanceof ApiNetworkError) {
+    if (err instanceof ApiConfigurationError) {
+      userMsg = err.message;
+    } else if (err instanceof ApiNetworkError) {
       userMsg =
         `🔌 Cannot reach the FlowCAD backend server.\n` +
         `Make sure it is running:\n` +
