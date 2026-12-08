@@ -5,7 +5,7 @@
  * by Vercel/Lovable environment variables).
  *
  * Local dev:   VITE_API_URL=http://127.0.0.1:8000   (default)
- * Production:  set VITE_API_URL to your deployed backend URL
+ * Production:  VITE_API_URL must point to the deployed backend URL
  *
  * NEVER hardcode http://127.0.0.1:8000 anywhere else in the codebase.
  * Import API_BASE from this module instead.
@@ -16,10 +16,40 @@ export const API_BASE: string = (() => {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const env = (import.meta as any).env as Record<string, string> | undefined;
   const fromEnv = env?.['VITE_API_URL'];
-  if (fromEnv && fromEnv.trim() !== "") return fromEnv.replace(/\/$/, "");
-  // Fallback for SSR / Jest where import.meta.env is unavailable
-  return "http://127.0.0.1:8000";
+  if (fromEnv && fromEnv.trim() !== "") {
+    const configuredBase = fromEnv.trim().replace(/\/$/, "");
+    if (import.meta.env.DEV) return configuredBase;
+
+    try {
+      const { hostname, protocol } = new URL(configuredBase);
+      const isLocalHost =
+        hostname === "localhost" ||
+        hostname.endsWith(".localhost") ||
+        hostname === "127.0.0.1" ||
+        hostname.startsWith("127.") ||
+        hostname === "0.0.0.0" ||
+        hostname === "[::1]";
+      if (protocol !== "https:" || isLocalHost) return "";
+    } catch {
+      return "";
+    }
+
+    return configuredBase;
+  }
+  // Keep the convenience fallback local only; a deployed build must be configured.
+  return import.meta.env.DEV ? "http://127.0.0.1:8000" : "";
 })();
+
+export class ApiConfigurationError extends Error {
+  readonly kind = "configuration" as const;
+
+  constructor() {
+    super(
+      "FlowCAD's backend URL is not configured. Set VITE_API_URL to your backend's public HTTPS address in Vercel, then redeploy.",
+    );
+    this.name = "ApiConfigurationError";
+  }
+}
 
 /** Maximum time in ms to wait for the health check (must be long enough for Render free tier cold starts) */
 export const HEALTH_TIMEOUT_MS = 120_000;
@@ -73,6 +103,8 @@ export class ApiResponseError extends Error {
  * Never throws — returns false on any failure.
  */
 export async function probeBackend(): Promise<boolean> {
+  if (!API_BASE) return false;
+
   try {
     const controller = new AbortController();
     const timeout = window.setTimeout(() => controller.abort(), HEALTH_TIMEOUT_MS);
