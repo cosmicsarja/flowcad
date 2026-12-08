@@ -5,7 +5,7 @@
 @custom-variant dark (&:is(.dark *));
 
 /*
- * FlowCAD design system — engineering-grade dark EDA theme.
+ * FlowCAD design system — clean engineering-grade daylight EDA theme.
  * All colors in oklch. Never hardcode colors in components.
  */
 
@@ -69,70 +69,74 @@
 :root {
   --radius: 0.5rem;
 
-  --background: oklch(0.17 0.017 250);
-  --foreground: oklch(0.93 0.008 240);
+  --background: oklch(0.985 0.003 240);
+  --foreground: oklch(0.18 0.02 250);
 
-  --panel: oklch(0.21 0.018 250);
-  --panel-raised: oklch(0.25 0.019 250);
+  --panel: oklch(1 0 0);
+  --panel-raised: oklch(0.96 0.005 240);
 
-  --card: oklch(0.21 0.018 250);
-  --card-foreground: oklch(0.93 0.008 240);
-  --popover: oklch(0.21 0.018 250);
-  --popover-foreground: oklch(0.93 0.008 240);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.18 0.02 250);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.18 0.02 250);
 
-  --primary: oklch(0.68 0.15 210);
-  --primary-foreground: oklch(0.15 0.02 250);
+  --primary: oklch(0.5 0.14 215);
+  --primary-foreground: oklch(0.99 0.002 240);
 
-  --teal: oklch(0.81 0.13 182);
-  --teal-foreground: oklch(0.16 0.02 250);
+  --teal: oklch(0.52 0.14 185);
+  --teal-foreground: oklch(0.99 0.002 240);
 
-  --secondary: oklch(0.27 0.02 250);
-  --secondary-foreground: oklch(0.93 0.008 240);
-  --muted: oklch(0.26 0.018 250);
-  --muted-foreground: oklch(0.66 0.018 245);
-  --accent: oklch(0.29 0.03 235);
-  --accent-foreground: oklch(0.95 0.01 240);
+  --secondary: oklch(0.945 0.007 240);
+  --secondary-foreground: oklch(0.22 0.02 250);
+  --muted: oklch(0.95 0.006 240);
+  --muted-foreground: oklch(0.46 0.02 245);
+  --accent: oklch(0.935 0.015 215);
+  --accent-foreground: oklch(0.18 0.02 250);
 
-  --destructive: oklch(0.6 0.2 22);
-  --destructive-foreground: oklch(0.97 0.01 240);
+  --destructive: oklch(0.54 0.21 25);
+  --destructive-foreground: oklch(0.99 0.002 240);
 
-  --border: oklch(0.29 0.018 250);
-  --input: oklch(0.29 0.018 250);
-  --ring: oklch(0.68 0.15 210);
+  --border: oklch(0.89 0.008 240);
+  --input: oklch(0.89 0.008 240);
+  --ring: oklch(0.5 0.14 215);
 
-  --signal: oklch(0.68 0.15 210);
-  --copper: oklch(0.74 0.16 62);
-  --silk: oklch(0.9 0.01 240);
+  --signal: oklch(0.48 0.15 220);
+  --copper: oklch(0.58 0.16 55);
+  --silk: oklch(0.24 0.015 250);
 
-  --pass: oklch(0.76 0.17 154);
-  --warn: oklch(0.82 0.15 82);
-  --fail: oklch(0.65 0.2 22);
-  --progress: oklch(0.7 0.14 240);
+  --pass: oklch(0.52 0.16 154);
+  --warn: oklch(0.62 0.16 75);
+  --fail: oklch(0.55 0.21 25);
+  --progress: oklch(0.52 0.15 240);
 
   /* PCB fabrication colors */
-  --mask: oklch(0.33 0.055 152);
-  --mask-raised: oklch(0.4 0.06 152);
-  --copper-b: oklch(0.62 0.13 42);
-  --pad: oklch(0.86 0.1 92);
+  --mask: oklch(0.36 0.075 152);
+  --mask-raised: oklch(0.42 0.08 152);
+  --copper-b: oklch(0.55 0.14 42);
+  --pad: oklch(0.76 0.12 85);
 
-  --chart-1: oklch(0.81 0.13 182);
-  --chart-2: oklch(0.68 0.15 210);
-  --chart-3: oklch(0.76 0.17 154);
-  --chart-4: oklch(0.82 0.15 82);
-  --chart-5: oklch(0.65 0.2 22);
+  --chart-1: oklch(0.52 0.14 185);
+  --chart-2: oklch(0.5 0.14 215);
+  --chart-3: oklch(0.52 0.16 154);
+  --chart-4: oklch(0.62 0.16 75);
+  --chart-5: oklch(0.55 0.21 25);
 
-  --sidebar: oklch(0.19 0.017 250);
-  --sidebar-foreground: oklch(0.9 0.008 240);
-  --sidebar-primary: oklch(0.81 0.13 182);
-  --sidebar-primary-foreground: oklch(0.16 0.02 250);
-  --sidebar-accent: oklch(0.26 0.02 250);
-  --sidebar-accent-foreground: oklch(0.93 0.008 240);
-  --sidebar-border: oklch(0.29 0.018 250);
-  --sidebar-ring: oklch(0.68 0.15 210);
+  --sidebar: oklch(0.97 0.004 240);
+  --sidebar-foreground: oklch(0.2 0.02 250);
+  --sidebar-primary: oklch(0.52 0.14 185);
+  --sidebar-primary-foreground: oklch(0.99 0.002 240);
+  --sidebar-accent: oklch(0.935 0.012 240);
+  --sidebar-accent-foreground: oklch(0.18 0.02 250);
+  --sidebar-border: oklch(0.89 0.008 240);
+  --sidebar-ring: oklch(0.5 0.14 215);
 
-  --grid-line: oklch(0.3 0.02 250 / 55%);
-  --grid-line-strong: oklch(0.36 0.03 220 / 45%);
-  --glow-teal: 0 0 0 1px oklch(0.81 0.13 182 / 25%), 0 12px 40px -12px oklch(0.81 0.13 182 / 40%);
+  --grid-line: oklch(0.86 0.01 240 / 55%);
+  --grid-line-strong: oklch(0.78 0.02 215 / 45%);
+  --glow-teal: 0 0 0 1px oklch(0.52 0.14 185 / 22%), 0 10px 32px -12px oklch(0.52 0.14 185 / 22%);
+}
+
+:root {
+  color-scheme: light;
 }
 
 .dark {

@@ -1,14 +1,22 @@
 import { useRef, useEffect, useState } from "react";
 import { ArrowUp, Terminal, Loader2 } from "lucide-react";
 import { suggestions } from "@/lib/flowcad-data";
-import { runCommand, useDesign } from "@/lib/design-store";
+import {
+  runCommand,
+  runGeneration,
+  useDesign,
+  isLocalEditCommand,
+  resetDesign,
+  queuePrompt,
+} from "@/lib/design-store";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { useParams } from "@tanstack/react-router";
+import { useParams, useNavigate } from "@tanstack/react-router";
 
 export function ChatDock() {
   const d = useDesign();
   const { id: projectId } = useParams({ strict: false });
+  const navigate = useNavigate();
   const [value, setValue] = useState("");
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -17,9 +25,17 @@ export function ChatDock() {
   }, [d.chat, d.verifying]);
 
   const send = (text: string) => {
-    if (!text.trim()) return;
-    runCommand(text, projectId as string);
+    const trimmed = text.trim();
+    if (!trimmed) return;
     setValue("");
+
+    // If this is a circuit generation request (not a local edit like move/swap/add/resize):
+    if (!isLocalEditCommand(trimmed)) {
+      void runGeneration(trimmed, (projectId as string) || crypto.randomUUID());
+      return;
+    }
+
+    runCommand(trimmed, projectId as string);
   };
 
   return (
@@ -32,7 +48,7 @@ export function ChatDock() {
         </span>
       </div>
 
-      <div ref={scrollRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3">
+      <div ref={scrollRef} className="min-h-0 flex-1 space-y-2.5 overflow-y-auto px-3 py-2 sm:space-y-3 sm:px-4 sm:py-3">
         {d.chat.map((e, i) => (
           <div key={i} className={cn("flex", e.role === "user" ? "justify-end" : "justify-start")}>
             <div
@@ -63,8 +79,8 @@ export function ChatDock() {
         )}
       </div>
 
-      <div className="px-4 pb-2">
-        <div className="flex flex-wrap gap-1.5">
+      <div className="px-3 pb-1.5 sm:px-4 sm:pb-2">
+        <div className="flex flex-nowrap gap-1.5 overflow-x-auto pb-0.5 sm:flex-wrap sm:overflow-visible">
           {[
             "Make the board 20% smaller",
             "Move U1 to the center",
@@ -75,7 +91,7 @@ export function ChatDock() {
             <button
               key={s}
               onClick={() => send(s)}
-              className="rounded-full border border-border px-2.5 py-1 font-mono text-[10px] text-muted-foreground transition-colors hover:border-teal/50 hover:text-teal"
+              className="shrink-0 rounded-full border border-border px-2.5 py-1 font-mono text-[10px] text-muted-foreground transition-colors hover:border-teal/50 hover:text-teal"
             >
               {s}
             </button>
@@ -88,7 +104,7 @@ export function ChatDock() {
           ev.preventDefault();
           send(value);
         }}
-        className="flex items-center gap-2 border-t border-border px-4 py-3"
+        className="flex items-center gap-2 border-t border-border px-3 py-2 sm:px-4 sm:py-3"
       >
         <span className="font-mono text-[12px] text-teal">›</span>
         <input

@@ -27,11 +27,8 @@ _active_model: str | None = None   # set on first successful call
 
 # Ordered fallback list — only verified fast & working models
 _FALLBACK_MODELS = [
-    "gemini-3.1-flash-lite",
     "gemini-flash-lite-latest",
-    "gemini-3.5-flash-lite",
-    "gemini-3.8-flash",
-    "gemini-3.7-flash",
+    "gemini-3-flash-preview",
 ]
 
 _REST_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
@@ -94,6 +91,7 @@ def _raw_call(model: str, system: str, user: str, token_limit: int) -> str:
         "generationConfig": {
             "maxOutputTokens": token_limit,
             "temperature": 0.1,
+            "responseMimeType": "application/json",
         },
     }
     resp = _SESSION.post(url, params={"key": _api_key()}, json=payload, timeout=12)

@@ -15,6 +15,7 @@ logger = logging.getLogger(__name__)
 
 _client = None
 _client_disabled = False
+_missing_tables: set[str] = set()
 
 
 def _get_client():
@@ -60,6 +61,8 @@ def upsert(table: str, data: dict[str, Any]) -> Optional[dict]:
 
 def insert(table: str, data: dict[str, Any]) -> Optional[dict]:
     """Insert a row; returns the row or None on failure."""
+    if table in _missing_tables:
+        return None
     client = _get_client()
     if client is None:
         return None
@@ -68,7 +71,12 @@ def insert(table: str, data: dict[str, Any]) -> Optional[dict]:
         if resp.data:
             return resp.data[0]
     except Exception as exc:
-        logger.warning("Supabase insert(%s) failed: %s", table, exc)
+        msg = str(exc)
+        if "PGRST205" in msg or "Could not find the table" in msg:
+            _missing_tables.add(table)
+            logger.info("Supabase table '%s' not present — skipping future writes", table)
+        else:
+            logger.warning("Supabase insert(%s) failed: %s", table, exc)
     return None
 
 

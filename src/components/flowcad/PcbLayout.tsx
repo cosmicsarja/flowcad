@@ -163,7 +163,9 @@ export function PcbLayout({ projectId }: { projectId?: string }) {
   const b = boardPx(d);
 
   const [viewMode, setViewMode] = useState<"copper" | "objects">("copper");
-  const [showNets, setShowNets] = useState(true);
+  const [showNets, setShowNets] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth >= 640 : true,
+  );
   const [hiddenNets, setHiddenNets] = useState<Set<string>>(new Set());
 
   const outOfSpec = (px: number, py: number, pw: number, ph: number) =>
@@ -215,7 +217,7 @@ export function PcbLayout({ projectId }: { projectId?: string }) {
     <div className="flex h-full overflow-hidden">
       {/* Nets sidebar */}
       {showNets && d.pcbLayoutStatus === "ready" && Object.keys(netIndex).length > 0 && (
-        <div className="w-44 shrink-0">
+        <div className="w-36 shrink-0 sm:w-44">
           <NetsSidebar netIndex={netIndex} hiddenNets={hiddenNets} onToggle={toggleNet} />
         </div>
       )}
@@ -365,7 +367,6 @@ export function PcbLayout({ projectId }: { projectId?: string }) {
                 viewMode === "copper" &&
                 d.layout?.routing.map((seg, i) => {
                   if (hiddenNets.has(seg.net)) return null;
-                  // Get width from net class
                   const nc =
                     Object.keys(traceWidths).find((k) =>
                       k === "Power"
@@ -374,10 +375,10 @@ export function PcbLayout({ projectId }: { projectId?: string }) {
                           ? seg.net.toUpperCase().match(/RF|ANT/)
                           : true,
                     ) ?? "Default";
-                  const tw = traceWidthPx(traceWidths[nc] ?? 0.2);
+                  const tw = traceWidthPx(traceWidths[nc] ?? seg.width_mm ?? 0.25);
                   return (
                     <line
-                      key={i}
+                      key={`track-${i}`}
                       x1={BX + seg.x1_mm * PX}
                       y1={BY + seg.y1_mm * PX}
                       x2={BX + seg.x2_mm * PX}
@@ -386,6 +387,56 @@ export function PcbLayout({ projectId }: { projectId?: string }) {
                       strokeWidth={tw}
                       strokeLinecap="round"
                     />
+                  );
+                })}
+
+              {/* ── Real KiCad Pads ─────────────────────────────────── */}
+              {d.pcbLayoutStatus === "ready" &&
+                d.layout?.pads.map((pad, i) => {
+                  if (hiddenNets.has(pad.net)) return null;
+                  const pw = Math.max(3, pad.w_mm * PX);
+                  const ph = Math.max(3, pad.h_mm * PX);
+                  return (
+                    <rect
+                      key={`pad-${pad.ref}-${pad.pad_num}-${i}`}
+                      x={BX + pad.x_mm * PX - pw / 2}
+                      y={BY + pad.y_mm * PX - ph / 2}
+                      width={pw}
+                      height={ph}
+                      rx={Math.min(1.5, Math.min(pw, ph) * 0.25)}
+                      className={cn(
+                        "fill-copper stroke-copper/90",
+                        pad.net && "hover:fill-teal hover:stroke-teal transition-colors cursor-pointer",
+                      )}
+                      strokeWidth="0.8"
+                    >
+                      <title>{`${pad.ref} pin ${pad.pad_num} (${pad.net || "NC"})`}</title>
+                    </rect>
+                  );
+                })}
+
+              {/* ── Real KiCad Vias ─────────────────────────────────── */}
+              {d.pcbLayoutStatus === "ready" &&
+                d.layout?.vias.map((via, i) => {
+                  if (hiddenNets.has(via.net)) return null;
+                  const rOuter = Math.max(2, (via.outer_mm / 2) * PX);
+                  const rDrill = Math.max(1, (via.drill_mm / 2) * PX);
+                  return (
+                    <g key={`via-${i}`}>
+                      <circle
+                        cx={BX + via.x_mm * PX}
+                        cy={BY + via.y_mm * PX}
+                        r={rOuter}
+                        className="fill-copper/80 stroke-copper"
+                        strokeWidth="0.8"
+                      />
+                      <circle
+                        cx={BX + via.x_mm * PX}
+                        cy={BY + via.y_mm * PX}
+                        r={rDrill}
+                        className="fill-background stroke-none"
+                      />
+                    </g>
                   );
                 })}
 
@@ -417,10 +468,14 @@ export function PcbLayout({ projectId }: { projectId?: string }) {
                 d.parts.map((p) => {
                   const active = d.selected === p.ref;
                   const bad = outOfSpec(p.px, p.py, p.pw, p.ph);
+                  const cx = BX + p.px + p.pw / 2;
+                  const cy = BY + p.py + p.ph / 2;
+                  const rot = p.rotation || 0;
                   return (
                     <g
                       key={p.ref}
                       className="cursor-move"
+                      transform={rot ? `rotate(${rot}, ${cx}, ${cy})` : undefined}
                       onPointerDown={(e) =>
                         drag(e, {
                           toLocal,
@@ -439,7 +494,7 @@ export function PcbLayout({ projectId }: { projectId?: string }) {
                         rx="2"
                         strokeWidth={active ? 2.2 : 1.2}
                         className={cn(
-                          "fill-panel-raised stroke-silk/70",
+                          "fill-panel-raised/85 stroke-silk/70",
                           bad && "stroke-warn",
                           active &&
                           "stroke-teal fill-teal/14 [filter:drop-shadow(0_0_6px_var(--color-teal))]",
@@ -447,17 +502,17 @@ export function PcbLayout({ projectId }: { projectId?: string }) {
                       />
                       {/* Pin 1 marker */}
                       <circle
-                        cx={BX + p.px + 7}
-                        cy={BY + p.py + 7}
+                        cx={BX + p.px + Math.min(7, p.pw * 0.25)}
+                        cy={BY + p.py + Math.min(7, p.ph * 0.25)}
                         r="2"
                         className="fill-silk/80"
                       />
                       {/* Ref designator */}
                       <text
-                        x={BX + p.px + p.pw / 2}
-                        y={BY + p.py + p.ph / 2 + 3}
+                        x={cx}
+                        y={cy + 3}
                         textAnchor="middle"
-                        className="fill-silk font-mono text-[9px]"
+                        className="fill-silk font-mono text-[9px] pointer-events-none"
                       >
                         {p.ref}
                       </text>

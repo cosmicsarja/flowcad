@@ -32,6 +32,7 @@ export type Part = {
   z: number;
   pins: number;
   side: "top" | "bottom";
+  rotation?: number;
 };
 
 export type Net = { from: string; to: string; net: string };
@@ -213,13 +214,15 @@ function layoutDataToParts(layout: LayoutData): { parts: Part[]; nets: Net[] } {
       sw: geo.w,
       sh: geo.h,
       // PCB coords in svg units (PX_PER_MM conversion)
-      px: Math.round(comp.x_mm * PX_PER_MM),
-      py: Math.round(comp.y_mm * PX_PER_MM),
+      // comp.x_mm / y_mm is footprint origin/center in KiCad
+      px: Math.round((comp.x_mm - comp.w_mm / 2) * PX_PER_MM),
+      py: Math.round((comp.y_mm - comp.h_mm / 2) * PX_PER_MM),
       pw: Math.max(geo.pw, Math.round(comp.w_mm * PX_PER_MM)),
       ph: Math.max(geo.ph, Math.round(comp.h_mm * PX_PER_MM)),
       z: geo.z,
       pins: geo.pins,
       side: comp.layer === "B.Cu" ? "bottom" : "top",
+      rotation: comp.rotation || 0,
     };
     parts.push(part);
     sy += geo.h + 44;
@@ -538,17 +541,18 @@ function pushChat(role: ChatEntry["role"], text: string) {
 let genToken = 0;
 const wait = (ms: number) => new Promise((r) => window.setTimeout(r, ms));
 
+export function isLocalEditCommand(text: string): boolean {
+  const t = text.trim().toLowerCase();
+  const move = /^move\s+(?:the\s+)?([a-z0-9\-.\s]+?)\s+to\s+(?:the\s+)?(left|right|top|bottom|center|middle)$/.test(t);
+  const add = /^add\s+(?:an?\s+)?(capacitor|resistor|led|connector|button|switch|header|diode|ic|buzzer)\b/.test(t);
+  const resize = /(smaller|bigger|larger|shrink|grow|resize)/.test(t) && /board|pcb|outline|margin/.test(t);
+  const swap = /^(?:replace|swap)\s+(?:the\s+)?([a-z0-9\-.\s]+?)\s+(?:with|for)/.test(t);
+  return move || add || resize || swap;
+}
+
 export function isGenerationPrompt(text: string) {
-  const t = text.trim();
-  // Direct action verbs at the start
-  if (/^(design|generate|build|create|make|new board|new design)\b/i.test(t)) return true;
-  // "I want to / I need to / want to / need to + design/build/create/make/generate..."
-  if (/^(i\s+)?(want|need|would like|like)\s+to\s+(design|build|create|make|generate)\b/i.test(t)) return true;
-  // "design a circuit for", "circuit for", "schematic for", "PCB for..."
-  if (/\b(circuit|schematic|pcb|board)\s+(for|to)\b/i.test(t) && t.length > 15) return true;
-  // "...to be used in..." (typical manufacturing intent phrase)
-  if (/\bto be used in\b/i.test(t) && t.length > 20) return true;
-  return false;
+  // Any prompt that isn't a minor in-place component edit should be routed to generation
+  return !isLocalEditCommand(text);
 }
 
 /**
@@ -593,6 +597,71 @@ function applyDesignState(ds: Record<string, unknown>): Partial<DesignState> {
     schematicStatus = "loading";
   }
 
+  // Enrich parts with BOM cost, justification, specs, datasheet, and description from backend components
+  const rawComps = (ds['components'] as { components?: Array<Record<string, unknown>> } | undefined)?.components;
+  if (rawComps && rawComps.length > 0) {
+    const byRef = new Map<string, Record<string, unknown>>();
+    for (const c of rawComps) {
+      if (typeof c['ref'] === "string") byRef.set(c['ref'], c);
+    }
+    if (parts.length > 0) {
+      parts = parts.map((p) => {
+        const c = byRef.get(p.ref);
+        if (!c) return p;
+        const rawSpecs = Array.isArray(c['specs']) ? (c['specs'] as Array<[string, string]>) : [];
+        return {
+          ...p,
+          unit: typeof c['unit_cost'] === "number" ? c['unit_cost'] : p.unit,
+          qty: typeof c['qty'] === "number" ? c['qty'] : p.qty,
+          pkg: typeof c['package'] === "string" && c['package'] ? c['package'] : p.pkg,
+          desc: typeof c['description'] === "string" && c['description'] ? c['description'] : p.desc,
+          reasoning:
+            typeof c['justification'] === "string" && c['justification']
+              ? c['justification']
+              : p.reasoning,
+          specs: rawSpecs.length > 0 ? rawSpecs : p.specs,
+          datasheet:
+            typeof c['datasheet_url'] === "string" && c['datasheet_url']
+              ? c['datasheet_url']
+              : p.datasheet,
+        };
+      });
+    } else {
+      // Populate BOM / schematic parts early before layout finishes
+      parts = rawComps.map((c, idx) => {
+        const ref = String(c['ref'] || `U${idx + 1}`);
+        const pkg = String(c['package'] || c['footprint'] || "0603");
+        const sym = symForRef(ref, pkg);
+        const geo = SYM_GEO[sym] ?? SYM_GEO["ic"];
+        return {
+          ref,
+          name: String(c['name'] || ref),
+          value: pkg,
+          pkg,
+          unit: typeof c['unit_cost'] === "number" ? c['unit_cost'] : 0.1,
+          qty: typeof c['qty'] === "number" ? c['qty'] : 1,
+          sym,
+          desc: String(c['description'] || ""),
+          reasoning: String(c['justification'] || ""),
+          specs: Array.isArray(c['specs']) ? (c['specs'] as Array<[string, string]>) : [],
+          datasheet: String(c['datasheet_url'] || ""),
+          sx: 40 + (idx % 4) * 140,
+          sy: 40 + Math.floor(idx / 4) * 110,
+          sw: geo.w,
+          sh: geo.h,
+          px: 20 + (idx % 4) * 60,
+          py: 20 + Math.floor(idx / 4) * 60,
+          pw: geo.pw,
+          ph: geo.ph,
+          z: geo.z,
+          pins: geo.pins,
+          side: "top",
+          rotation: 0,
+        };
+      });
+    }
+  }
+
   // GLB URL
   let glbUrl = (ds['glb_url'] as string) || null;
   // Rewrite old hardcoded URLs and prepend API_BASE to relative URLs
@@ -635,12 +704,27 @@ function applyDesignState(ds: Record<string, unknown>): Partial<DesignState> {
   const confidence = (ds['confidence'] as number) || 0;
   const drcNote = (ds['drc_note'] as string) || null;
 
+  const isDone = currentStage === "done" || (ds['status'] as string) === "done";
+  const reqs = ds['requirements'] as
+    | { microcontroller?: string; requirements?: string[]; raw_prompt?: string }
+    | undefined;
+  const derivedTitle =
+    (ds['name'] as string) ||
+    (reqs?.microcontroller ? `${reqs.microcontroller} Design` : "") ||
+    state.meta.title;
+
   return {
+    meta: {
+      ...state.meta,
+      title: derivedTitle || state.meta.title,
+      prompt: (ds['prompt'] as string) || reqs?.raw_prompt || state.meta.prompt,
+      requirements: Array.isArray(reqs?.requirements) ? reqs.requirements : state.meta.requirements,
+    },
     gen: {
       ...state.gen,
       stages: state.gen.stages.map((s) => ({
         ...s,
-        status: stagesDone.includes(s.id)
+        status: isDone || stagesDone.includes(s.id)
           ? ("done" as const)
           : s.id === currentStage
             ? ("active" as const)
@@ -655,20 +739,17 @@ function applyDesignState(ds: Record<string, unknown>): Partial<DesignState> {
     drcNote,
     architecture: arch
       ? { nodes: (arch.nodes ?? []) as ArchNode[], edges: (arch.edges ?? []) as ArchEdge[] }
-      : state.architecture,
+      : { nodes: [], edges: [] },
     ready: {
-      requirements: stagesDone.includes("requirements"),
-      architecture: stagesDone.includes("architecture"),
-      components: stagesDone.includes("components"),
-      schematic: stagesDone.includes("schematic"),
-      placement: stagesDone.includes("placement"),
-      routing:
-        stagesDone.includes("routing") ||
-        stagesDone.includes("placement") ||
-        stagesDone.includes("pcb"),
-      verification: stagesDone.includes("verification"),
-      "3d": Boolean(glbUrl) || stagesDone.includes("export") || stagesDone.includes("verification"),
-      export: stagesDone.includes("export"),
+      requirements: isDone || stagesDone.includes("requirements"),
+      architecture: isDone || stagesDone.includes("architecture"),
+      components: isDone || stagesDone.includes("components"),
+      schematic: isDone || stagesDone.includes("schematic"),
+      placement: isDone || stagesDone.includes("placement"),
+      routing: isDone || stagesDone.includes("routing") || stagesDone.includes("placement"),
+      verification: isDone || stagesDone.includes("verification"),
+      "3d": isDone || Boolean(glbUrl) || stagesDone.includes("3d"),
+      export: isDone || stagesDone.includes("export"),
     },
     layout,
     netlist,
@@ -696,6 +777,7 @@ export async function runGeneration(prompt: string, projectId?: string) {
     layout: null,
     netlist: null,
     glbUrl: null,
+    architecture: { nodes: [], edges: [] },
     dataSource: "unavailable",
     verifying: true,
     drcNote: null,
@@ -708,6 +790,14 @@ export async function runGeneration(prompt: string, projectId?: string) {
     pcbLayoutError: null,
     threeDStatus: "loading",
     threeDError: null,
+    meta: {
+      title: "Generating…",
+      slug: "",
+      summary: "",
+      prompt,
+      layers: 2,
+      requirements: [],
+    },
     gen: { ...freshGeneration(prompt, "Generating…"), active: true },
   });
   pushChat("user", prompt);
@@ -719,25 +809,7 @@ export async function runGeneration(prompt: string, projectId?: string) {
     set({ gen: { ...state.gen, elapsedMs: performance.now() - started } });
   }, 100);
 
-  if (!projectId) {
-    // No project ID — cannot call backend
-    if (tick) window.clearInterval(tick);
-    set({
-      verifying: false,
-      gen: { ...state.gen, active: false },
-      dataSource: "unavailable",
-      blockDiagramStatus: "error",
-      blockDiagramError: "No project ID — cannot generate without a backend project",
-      schematicStatus: "error",
-      schematicError: "No project ID",
-      pcbLayoutStatus: "error",
-      pcbLayoutError: "No project ID",
-      threeDStatus: "error",
-      threeDError: "No project ID",
-    });
-    pushChat("system", "⚠️ No project ID available. Please create a project first.");
-    return;
-  }
+  const targetProjectId = projectId || crypto.randomUUID();
 
   // ── Real backend pipeline ─────────────────────────────────────────────────
   try {
@@ -751,7 +823,7 @@ export async function runGeneration(prompt: string, projectId?: string) {
     //    We do this because Cloud Load Balancers (e.g. Render) kill requests > 100s,
     //    but the backend processes it in the background now.
     const generatePromise = apiPost<{ design_state?: Record<string, unknown> }>(
-      `/projects/${projectId}/generate`,
+      `/projects/${targetProjectId}/generate`,
       { prompt, user_id: "dev-user" },
     ).catch((err) => {
       console.warn(
@@ -760,8 +832,10 @@ export async function runGeneration(prompt: string, projectId?: string) {
       );
     });
 
-    // 3. Poll backend API directly for incremental stage progress.
-    //    Works in local dev without Supabase tables.
+    let finalStatus = "generating";
+    let latestDesignState: Record<string, unknown> | undefined;
+
+    // 3. Poll backend API directly for incremental stage progress (400ms interval for snappy UI).
     await new Promise<void>((resolve) => {
       pollTick = window.setInterval(async () => {
         if (genToken !== token) {
@@ -771,9 +845,11 @@ export async function runGeneration(prompt: string, projectId?: string) {
         }
         try {
           const proj = await apiGet<{ status: string; design_state?: Record<string, unknown> }>(
-            `/projects/${projectId}`,
+            `/projects/${targetProjectId}`,
           );
+          finalStatus = proj.status;
           if (proj.design_state) {
+            latestDesignState = proj.design_state;
             const patch = applyDesignState(proj.design_state);
             set(patch);
           }
@@ -784,11 +860,18 @@ export async function runGeneration(prompt: string, projectId?: string) {
         } catch {
           /* Backend may not have the row yet on first tick — ignore */
         }
-      }, 1000);
+      }, 400);
     });
 
     if (tick) window.clearInterval(tick);
     if (pollTick) window.clearInterval(pollTick);
+
+    if (finalStatus === "failed") {
+      const errMsg =
+        (latestDesignState?.['last_error'] as string) ||
+        "PCB generation pipeline failed on the server.";
+      throw new Error(errMsg);
+    }
 
     const total = Math.round(performance.now() - started);
     revalidate({
@@ -809,7 +892,8 @@ export async function runGeneration(prompt: string, projectId?: string) {
       userMsg =
         `🔌 Cannot reach the FlowCAD backend server.\n` +
         `Make sure it is running:\n` +
-        `  cd backend && uvicorn main:app --reload --port 8000\n\n` +
+        `  cd backend && ./.venv/bin/uvicorn main:app --reload --port 8000\n` +
+        `  (or in the project root: npm run backend)\n\n` +
         `Configured API URL: ${API_BASE}`;
     } else if (err instanceof ApiResponseError) {
       userMsg = `⚠️ Backend returned an error (${err.status}): ${err.message}`;
@@ -823,6 +907,11 @@ export async function runGeneration(prompt: string, projectId?: string) {
       verifying: false,
       gen: { ...state.gen, active: false },
       dataSource: "unavailable",
+      parts: [],
+      nets: [],
+      layout: null,
+      glbUrl: null,
+      architecture: { nodes: [], edges: [] },
       blockDiagramStatus: "error",
       blockDiagramError: userMsg,
       schematicStatus: "error",
@@ -833,6 +922,75 @@ export async function runGeneration(prompt: string, projectId?: string) {
       threeDError: userMsg,
     });
     pushChat("system", userMsg);
+  }
+}
+
+/**
+ * Load an existing project by ID from the backend API.
+ * Restores its exact PCB, schematic, layout and 3D state, or leaves a blank canvas if new.
+ */
+export async function loadProject(projectId: string) {
+  if (!projectId) return;
+  // If generation is actively running, never clobber or reset it
+  if (state.gen.active) return;
+
+  // Clear any leftover in-memory design state from previous projects
+  resetDesign();
+
+  set({
+    blockDiagramStatus: "loading",
+    schematicStatus: "loading",
+    pcbLayoutStatus: "loading",
+    threeDStatus: "loading",
+  });
+
+  try {
+    const proj = await apiGet<{
+      id: string;
+      name?: string;
+      prompt?: string;
+      status: string;
+      design_state?: Record<string, unknown>;
+    }>(`/projects/${projectId}`);
+
+    if (proj?.design_state && Object.keys(proj.design_state).length > 0) {
+      const patch = applyDesignState({
+        ...proj.design_state,
+        name: proj.name,
+        prompt: proj.prompt,
+      });
+      set({
+        ...patch,
+        meta: {
+          title: proj.name || proj.prompt || "PCB Design",
+          slug: "",
+          summary: "",
+          prompt: proj.prompt || "",
+          layers: 2,
+          requirements: [],
+        },
+      });
+      pushChat(
+        "system",
+        `📂 Loaded project "${proj.name || proj.id.slice(0, 8)}" (${state.parts.length} components, ${state.nets.length} nets).`,
+      );
+    } else {
+      // Empty/uninitialized project workspace
+      set({
+        blockDiagramStatus: "idle",
+        schematicStatus: "idle",
+        pcbLayoutStatus: "idle",
+        threeDStatus: "idle",
+      });
+    }
+  } catch {
+    // Project not yet created in backend — leave idle blank workspace
+    set({
+      blockDiagramStatus: "idle",
+      schematicStatus: "idle",
+      pcbLayoutStatus: "idle",
+      threeDStatus: "idle",
+    });
   }
 }
 
@@ -1057,17 +1215,17 @@ export function runCommand(input: string, projectId?: string) {
   if (!text) return;
   const t = text.toLowerCase();
 
-  const move = t.match(
-    /move\s+(?:the\s+)?([a-z0-9\-.\s]+?)\s+to\s+(?:the\s+)?(left|right|top|bottom|center|middle)/,
-  );
-  const add = t.match(/add\s+(?:an?\s+)?([a-z0-9\-.\s]+)/);
-  const resize =
-    /(smaller|bigger|larger|shrink|grow|resize)/.test(t) && /board|pcb|outline|design|it\b/.test(t);
-
-  if (isGenerationPrompt(text) && !move && !add && !resize) {
-    void runGeneration(text, projectId);
+  if (!isLocalEditCommand(text)) {
+    void runGeneration(text, projectId || crypto.randomUUID());
     return;
   }
+
+  const move = t.match(
+    /^move\s+(?:the\s+)?([a-z0-9\-.\s]+?)\s+to\s+(?:the\s+)?(left|right|top|bottom|center|middle)/,
+  );
+  const add = t.match(/^add\s+(?:an?\s+)?([a-z0-9\-.\s]+)/);
+  const resize =
+    /(smaller|bigger|larger|shrink|grow|resize)/.test(t) && /board|pcb|outline|design|it\b/.test(t);
 
   pushChat("user", text);
   let reply = "";

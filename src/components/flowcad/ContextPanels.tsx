@@ -23,7 +23,7 @@ export function DetailsPanel() {
         </p>
         <dl className="divide-y divide-border rounded-md border border-border">
           {[
-            ["Project", "IRRIGATION_CTRL rev B"],
+            ["Project", d.meta.title || "Custom PCB"],
             ["Board", `${d.board.w.toFixed(1)} × ${d.board.h.toFixed(1)} mm`],
             ["Components", String(d.parts.length)],
             ["Nets", String(d.nets.length)],
@@ -40,16 +40,28 @@ export function DetailsPanel() {
     );
   }
 
-  const cat = catalog.find((c) => c.ref === part.ref || c.name === part.name);
-  const specs: Array<[string, string]> = cat?.specs ?? [
-    ["Package", part.pkg],
-    ["Value", part.value],
-    ["Qty", String(part.qty)],
-  ];
+  const cat = catalog.find((c) => c.ref === part.ref && c.name === part.name);
+  const specs: Array<[string, string]> =
+    part.specs && part.specs.length > 0
+      ? part.specs
+      : cat?.specs ?? [
+          ["Package", part.pkg],
+          ["Value", part.value],
+          ["Qty", String(part.qty)],
+        ];
   const reasoning =
-    cat?.reasoning ??
-    `${part.name} was added to satisfy the requested function. Placed on the top layer at ${(part.px / 9).toFixed(1)} / ${(part.py / 9).toFixed(1)} mm from the board origin and connected to the nearest available MCU net.`;
+    part.reasoning ||
+    cat?.reasoning ||
+    `${part.name} was selected for this circuit. Placed on the ${part.side} layer at ${(part.px / 9).toFixed(1)} / ${(part.py / 9).toFixed(1)} mm from the board origin.`;
   const bad = d.drcNote?.includes(part.ref);
+  const datasheetHref =
+    part.datasheet && part.datasheet.startsWith("http")
+      ? part.datasheet
+      : `https://datasheets.flowcad.dev/${cat?.datasheet ?? `${part.ref.toLowerCase()}_datasheet.pdf`}`;
+  const datasheetLabel =
+    part.datasheet && part.datasheet.startsWith("http")
+      ? part.datasheet.replace(/^https?:\/\//, "").slice(0, 38)
+      : (cat?.datasheet ?? `${part.ref.toLowerCase()}_datasheet.pdf`);
 
   return (
     <div className="space-y-5 p-4">
@@ -106,13 +118,9 @@ export function DetailsPanel() {
           </span>
         </div>
         <Button variant="secondary" size="sm" className="w-full font-mono text-[11px]" asChild>
-          <a
-            href={`https://datasheets.flowcad.dev/${cat?.datasheet ?? `${part.ref.toLowerCase()}_datasheet.pdf`}`}
-            target="_blank"
-            rel="noreferrer"
-          >
+          <a href={datasheetHref} target="_blank" rel="noreferrer">
             <ExternalLink className="size-3.5" />
-            {cat?.datasheet ?? `${part.ref.toLowerCase()}_datasheet.pdf`}
+            {datasheetLabel}
           </a>
         </Button>
       </div>

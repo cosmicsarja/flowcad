@@ -41,6 +41,10 @@ from models.pipeline import (
     ProjectRow,
     BoardConstraints,
     LayoutOutput,
+    RequirementsOutput,
+    ArchitectureOutput,
+    ComponentsOutput,
+    SchematicOutput,
 )
 
 # Services
@@ -125,12 +129,22 @@ def _resolve_user_id(override: Optional[str]) -> Optional[str]:
     return override or settings.dev_user_id or None
 
 
+def _is_valid_uuid(val: Optional[str]) -> bool:
+    if not val:
+        return False
+    try:
+        uuid.UUID(str(val))
+        return True
+    except ValueError:
+        return False
+
+
 def _check_usage_limit(user_id: Optional[str]) -> None:
     """
     If user_id is known, load their profile and raise 429 if they've hit
     the free-tier monthly limit. Silently passes when Supabase is offline.
     """
-    if not user_id:
+    if not _is_valid_uuid(user_id):
         return
     rows = db.select("profiles", {"id": user_id})
     if not rows:
@@ -167,21 +181,45 @@ def _check_usage_limit(user_id: Optional[str]) -> None:
         )
 
 
+import concurrent.futures
+
+_DB_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="supabase_sync")
+
+
+def _async_db_update(table: str, match: dict, patch: dict) -> None:
+    def _run():
+        try:
+            db.update(table, match, patch)
+        except Exception as exc:
+            logger.debug("Async Supabase update to %s failed: %s", table, exc)
+    _DB_POOL.submit(_run)
+
+
+def _async_db_upsert(table: str, row: dict) -> None:
+    def _run():
+        try:
+            db.upsert(table, row)
+        except Exception as exc:
+            logger.debug("Async Supabase upsert to %s failed: %s", table, exc)
+    _DB_POOL.submit(_run)
+
+
 def _set_project_status(project_id: str, status: GenerationStatus, extra: dict | None = None) -> None:
     """Update project status + optional extra fields in Supabase and memory."""
     data: dict = {"status": status.value, "updated_at": _now_iso()}
     if extra:
         data.update(extra)
     _mem_set(project_id, data)  # always write to memory
-    db.update("projects", {"id": project_id}, data)  # best-effort Supabase
+    _async_db_update("projects", {"id": project_id}, data)  # async best-effort Supabase
 
 
 def _write_design_state(project_id: str, design_state: dict) -> None:
     """Persist current pipeline progress to memory and Supabase (best-effort)."""
-    _mem_set(project_id, {"design_state": design_state, "updated_at": _now_iso()})  # always
-    db.update("projects", {"id": project_id}, {
+    now_str = _now_iso()
+    _mem_set(project_id, {"design_state": design_state, "updated_at": now_str})  # always
+    _async_db_update("projects", {"id": project_id}, {
         "design_state": design_state,
-        "updated_at": _now_iso(),
+        "updated_at": now_str,
     })
 
 
@@ -242,14 +280,31 @@ def _run_pipeline(
     Executes the actual pipeline stages in the background.
     """
     try:
+        # ── Clean previous artifacts for this project to ensure fresh files ───
+        proj_dir = WORK_DIR / project_id
+        if proj_dir.exists():
+            import shutil
+            export_dir = proj_dir / "export"
+            if export_dir.exists():
+                shutil.rmtree(export_dir, ignore_errors=True)
+            for f in proj_dir.glob("board.*"):
+                try:
+                    f.unlink(missing_ok=True)
+                except Exception:
+                    pass
+            for f in proj_dir.glob("schematic.*"):
+                try:
+                    f.unlink(missing_ok=True)
+                except Exception:
+                    pass
+
         # ── Stage 1: Requirements ────────────────────────────────────────────
-        logger.info("[%s] Stage 1 — requirements", project_id)
+        logger.info("[%s] Stage 1 — extracting requirements for prompt: %s", project_id, body.prompt)
         reqs = extract_requirements(body.prompt, project_id=project_id)
         design_state["requirements"] = reqs.model_dump()
-        design_state["stages_done"].append("requirements")
+        design_state["stages_done"] = ["requirements"]
         design_state["stage"] = "architecture"
         _write_design_state(project_id, design_state)
-
 
         # ── Stage 2: Architecture ─────────────────────────────────────────────
         logger.info("[%s] Stage 2 — architecture", project_id)
@@ -258,7 +313,6 @@ def _run_pipeline(
         design_state["stages_done"].append("architecture")
         design_state["stage"] = "components"
         _write_design_state(project_id, design_state)
-
 
         # ── Stage 3: Components ───────────────────────────────────────────────
         logger.info("[%s] Stage 3 — components", project_id)
@@ -276,11 +330,11 @@ def _run_pipeline(
         design_state["nets"] = [n.model_dump() for n in netlist.nets]
         design_state["parts"] = netlist.parts
         design_state["stages_done"].append("schematic")
-        design_state["stage"] = "pcb"
+        design_state["stage"] = "placement"
         _write_design_state(project_id, design_state)
 
-        # ── Stage 5: PCB ──────────────────────────────────────────────────────
-        logger.info("[%s] Stage 5 — pcb", project_id)
+        # ── Stage 5: Placement ────────────────────────────────────────────────
+        logger.info("[%s] Stage 5 — placement", project_id)
         board_c = reqs.board_constraints
         pcb = generate_pcb(PcbInput(
             netlist_path=netlist.netlist_path,
@@ -289,11 +343,11 @@ def _run_pipeline(
         ))
         design_state["pcb"] = pcb.model_dump()
         design_state["board"] = pcb.board
-        design_state["stages_done"].append("pcb")
-        design_state["stage"] = "placement"
+        design_state["stages_done"].append("placement")
+        design_state["stage"] = "routing"
         _write_design_state(project_id, design_state)
 
-        # ── Stage 6: Place & Route ────────────────────────────────────────────
+        # ── Stage 6: Routing & Layout ─────────────────────────────────────────
         logger.info("[%s] Stage 6 — place-and-route", project_id)
         routed = place_and_route(PlaceRouteInput(
             pcb_path=pcb.pcb_path,
@@ -301,10 +355,7 @@ def _run_pipeline(
             project_id=project_id,
         ))
         design_state["routed_pcb"] = routed.model_dump()
-        design_state["stages_done"].append("placement")
-        design_state["stage"] = "verification"
 
-        # ── Layout extraction (immediately after routing) ─────────────────────
         logger.info("[%s] Layout extraction", project_id)
         layout_out = extract_layout(
             pcb_path=routed.pcb_path,
@@ -314,18 +365,8 @@ def _run_pipeline(
             project_id=project_id,
         )
         design_state["layout"] = layout_out.model_dump()
-
-        # Export 3D GLB immediately from routed PCB so 3D viewer is instantly available
-        try:
-            from services.exporter import _export_glb
-            early_glb = _glb_path(project_id)
-            early_glb.parent.mkdir(parents=True, exist_ok=True)
-            _export_glb(routed.pcb_path, str(early_glb))
-            logger.info("[%s] Early 3D GLB export complete: %s", project_id, early_glb)
-        except Exception as glb_err:
-            logger.warning("[%s] Early GLB export failed (%s) — will retry in Stage 8", project_id, glb_err)
-
-        design_state["glb_url"] = _glb_url(project_id)
+        design_state["stages_done"].append("routing")
+        design_state["stage"] = "verification"
         _write_design_state(project_id, design_state)
 
         # ── Stage 7: Verification ─────────────────────────────────────────────
@@ -340,11 +381,28 @@ def _run_pipeline(
         design_state["confidence"] = verification.confidence
         design_state["drc_note"] = verification.drc_note
         design_state["stages_done"].append("verification")
+        design_state["stage"] = "3d"
+        _write_design_state(project_id, design_state)
+
+        # ── Stage 8: 3D View ──────────────────────────────────────────────────
+        logger.info("[%s] Stage 8 — 3d model export", project_id)
+        try:
+            from services.exporter import _export_glb
+            early_glb = _glb_path(project_id)
+            early_glb.parent.mkdir(parents=True, exist_ok=True)
+            _export_glb(routed.pcb_path, str(early_glb))
+            logger.info("[%s] 3D GLB export complete: %s", project_id, early_glb)
+        except Exception as glb_err:
+            logger.warning("[%s] 3D GLB export failed (%s)", project_id, glb_err)
+
+        gen_timestamp = int(time.time() * 1000)
+        design_state["glb_url"] = f"{_glb_url(project_id)}?v={gen_timestamp}"
+        design_state["stages_done"].append("3d")
         design_state["stage"] = "export"
         _write_design_state(project_id, design_state)
 
-        # ── Stage 8: Export ───────────────────────────────────────────────────
-        logger.info("[%s] Stage 8 — export", project_id)
+        # ── Stage 9: Export ───────────────────────────────────────────────────
+        logger.info("[%s] Stage 9 — export fabrication files", project_id)
         export = export_design(ExportInput(
             pcb_path=routed.pcb_path,
             netlist_path=netlist.netlist_path,
@@ -379,34 +437,38 @@ def _run_pipeline(
         "name": f"{reqs.microcontroller} Design",
     })
 
-    # Snapshot to project_versions
-    rows = db.select("projects", {"id": project_id})
-    current_version = 1
-    if rows:
-        versions = db.select("project_versions", {"project_id": project_id}, limit=100)
-        if versions:
-            current_version = max(v.get("version_num", 0) for v in versions) + 1
-    db.insert("project_versions", {
-        "project_id": project_id,
-        "version_num": current_version,
-        "design_state": design_state,
-    })
+    # Async snapshot to project_versions and profile update
+    def _async_post_gen():
+        try:
+            rows = db.select("projects", {"id": project_id})
+            current_version = 1
+            if rows:
+                versions = db.select("project_versions", {"project_id": project_id}, limit=100)
+                if versions:
+                    current_version = max((v.get("version_num", 0) for v in versions), default=0) + 1
+            db.insert("project_versions", {
+                "project_id": project_id,
+                "version_num": current_version,
+                "design_state": design_state,
+            })
 
-    # Increment generations_this_month
-    if resolved_user:
-        rows = db.select("profiles", {"id": resolved_user})
-        if rows:
-            count = rows[0].get("generations_this_month", 0)
-            db.update("profiles", {"id": resolved_user}, {
-                "generations_this_month": count + 1,
-            })
-        else:
-            # Create profile on first generation (e.g. OAuth sign-up)
-            db.insert("profiles", {
-                "id": resolved_user,
-                "generations_this_month": 1,
-                "month_reset_at": _now_iso(),
-            })
+            if _is_valid_uuid(resolved_user):
+                p_rows = db.select("profiles", {"id": resolved_user})
+                if p_rows:
+                    count = p_rows[0].get("generations_this_month", 0)
+                    db.update("profiles", {"id": resolved_user}, {
+                        "generations_this_month": count + 1,
+                    })
+                else:
+                    db.insert("profiles", {
+                        "id": resolved_user,
+                        "generations_this_month": 1,
+                        "month_reset_at": _now_iso(),
+                    })
+        except Exception as exc:
+            logger.debug("[%s] Async post-generation snapshot failed (non-fatal): %s", project_id, exc)
+
+    _DB_POOL.submit(_async_post_gen)
 
     logger.info(
         "[%s] Generation complete — confidence %d%%, %d stages done",
@@ -431,6 +493,7 @@ def generate_project(
     _check_usage_limit(resolved_user)
 
     # ── 2. Ensure project exists and mark as generating ──────────────────────
+    generation_id = str(uuid.uuid4())
     proj_data = {
         "id": project_id,
         "prompt": body.prompt,
@@ -440,9 +503,10 @@ def generate_project(
         "updated_at": _now_iso(),
     }
     _mem_set(project_id, proj_data)  # always write to memory first
-    db.upsert("projects", proj_data)  # best-effort Supabase
+    _async_db_upsert("projects", proj_data)  # async best-effort Supabase
     design_state: dict = {
         "prompt": body.prompt,
+        "generation_id": generation_id,
         "stage": "requirements",
         "stages_done": [],
         "last_error": None,
@@ -490,7 +554,7 @@ def create_and_generate(
         "updated_at": _now_iso(),
     }
     _mem_set(project_id, stub)  # always write to memory
-    db.insert("projects", stub)  # best-effort Supabase
+    _async_db_upsert("projects", stub)  # async best-effort Supabase
 
     # Delegate to the main orchestration handler
     return generate_project(project_id, body, background_tasks, user_id=user_id)
@@ -543,7 +607,9 @@ def get_board_glb(project_id: str):
         str(glb),
         media_type="model/gltf-binary",
         headers={
-            "Cache-Control": "no-cache, must-revalidate",
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+            "Pragma": "no-cache",
+            "Expires": "0",
             "Content-Disposition": f'inline; filename="board-{project_id[:8]}.glb"',
         },
     )
@@ -565,12 +631,15 @@ def reroute_project(project_id: str):
 
     Called by the frontend's "Auto-Layout" button in the PCB view.
     """
-    # Load the existing project to get design_state
-    rows = db.select("projects", {"id": project_id})
-    if not rows:
+    # Load the existing project to get design_state (memory first, then Supabase)
+    row = _mem_get(project_id)
+    if not row:
+        rows = db.select("projects", {"id": project_id})
+        if rows:
+            row = rows[0]
+    if not row:
         raise HTTPException(404, detail="Project not found")
 
-    row = rows[0]
     design_state: dict = row.get("design_state") or {}
 
     if not design_state:

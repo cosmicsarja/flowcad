@@ -106,11 +106,11 @@ function Landing() {
         <section className="relative overflow-hidden border-b border-border">
           <div className="cad-grid-fine absolute inset-0 opacity-50" />
           <div className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-teal/50 to-transparent" />
-          <div className="relative mx-auto max-w-4xl px-6 py-24 text-center">
+          <div className="relative mx-auto max-w-4xl px-4 py-14 text-center sm:px-6 sm:py-24">
             <span className="inline-flex items-center gap-2 rounded-full border border-teal/30 bg-teal/8 px-3 py-1 font-mono text-[10px] tracking-widest text-teal uppercase">
               <CircuitBoard className="size-3" /> EDA · rev 0.9 preview
             </span>
-            <h1 className="mt-6 text-5xl font-semibold tracking-tight text-balance md:text-6xl">
+            <h1 className="mt-6 text-3xl font-semibold tracking-tight text-balance sm:text-5xl md:text-6xl">
               Describe it. <span className="text-gradient-teal">FlowCAD designs it.</span>
             </h1>
             <p className="mx-auto mt-5 max-w-xl text-[15px] leading-relaxed text-muted-foreground">
@@ -125,16 +125,18 @@ function Landing() {
               }}
               className="mx-auto mt-9 max-w-2xl rounded-xl border border-border bg-panel p-2 glow-ring"
             >
-              <div className="flex items-center gap-2">
-                <span className="pl-3 font-mono text-[13px] text-teal">›</span>
-                <input
-                  id="prompt-input"
-                  value={prompt}
-                  onChange={(e) => setPrompt(e.target.value)}
-                  placeholder={samplePrompt}
-                  className="h-11 flex-1 bg-transparent font-mono text-[13px] outline-none placeholder:text-muted-foreground"
-                />
-                <Button type="submit" className="h-9 shrink-0 text-[12px]">
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                <div className="flex flex-1 items-center gap-2">
+                  <span className="pl-2 font-mono text-[13px] text-teal sm:pl-3">›</span>
+                  <input
+                    id="prompt-input"
+                    value={prompt}
+                    onChange={(e) => setPrompt(e.target.value)}
+                    placeholder={samplePrompt}
+                    className="h-11 min-w-0 flex-1 bg-transparent font-mono text-[13px] outline-none placeholder:text-muted-foreground"
+                  />
+                </div>
+                <Button type="submit" className="h-9 w-full shrink-0 text-[12px] sm:w-auto">
                   Generate design <ArrowRight className="size-3.5" />
                 </Button>
               </div>
