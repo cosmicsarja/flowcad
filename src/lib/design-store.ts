@@ -1,7 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { type Check, type ChatEntry } from "./flowcad-data";
 import { type SymKind, type BlockKind, SYM_GEO } from "./templates";
-import { supabase } from "@/integrations/supabase/client";
 import { type LayoutData, type NetlistData } from "./layout-types";
 import {
   API_BASE,
