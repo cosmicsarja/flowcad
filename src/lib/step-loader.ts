@@ -170,8 +170,14 @@ function buildGroupFromOcct(result: OcctResult, label: string): THREE.Group | nu
   if (!box.isEmpty()) {
     const center = new THREE.Vector3();
     box.getCenter(center);
-    // Center horizontally in X/Z and seat bottom flush at Y = 0
-    raw.position.set(-center.x, -box.min.y, -center.z);
+    // Preserve KiCad's authentic Z=0 PCB mounting plane!
+    // • For THT models (pins protrude below board: box.min.y < -0.00015), keep Y = 0
+    //   so the plastic body sits FLUSH on the PCB surface (never floating on its pin tips!).
+    // • For SMD models (leads start at or above 0), seat min.y flush onto pad surface.
+    const seatOffsetY = box.min.y < -0.00015 ? 0 : -box.min.y;
+    raw.position.set(-center.x, seatOffsetY, -center.z);
+    wrapper.userData["isThtDatum"] = box.min.y < -0.00015;
+    wrapper.userData["belowBoardM"] = Math.max(0, -box.min.y - seatOffsetY);
   }
   wrapper.add(raw);
   return wrapper;
@@ -180,7 +186,10 @@ function buildGroupFromOcct(result: OcctResult, label: string): THREE.Group | nu
 /**
  * Fetch, parse (once per URL), cache, and clone a real STEP CAD model from a URL.
  */
-export async function loadStepModel(url: string, label = "kicad_step"): Promise<THREE.Group | null> {
+export async function loadStepModel(
+  url: string,
+  label = "kicad_step",
+): Promise<THREE.Group | null> {
   let promise = templateCache.get(url);
   if (!promise) {
     promise = (async () => {

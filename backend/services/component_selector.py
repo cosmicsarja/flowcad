@@ -270,6 +270,35 @@ Select components and return JSON."""
             return "2-Pin 2.54mm", "TerminalBlock_Phoenix:TerminalBlock_Phoenix_MPT-0,5-2-2.54_1x02_P2.54mm_Horizontal", "io", 0.15
         return "SOIC-8", "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm", "ic", 0.35
 
+    def _expected_prefix(name_str: str, fp_str: str, current_ref: str) -> str:
+        """Enforce standard EDA designator prefix matching the real selected component."""
+        t = f"{name_str} {fp_str}".upper()
+        cur_stem = (current_ref or "U").strip().upper().rstrip("0123456789") or "U"
+        # Respect matching prefixes first, only override genuine mismatches (e.g. Y1 = Ceramic Cap 100nF)
+        if any(k in t for k in ("USB_C", "USB-C", "USB41", "BARREL", "TERMINAL", "JST", "MOLEX")):
+            return "J"
+        if any(k in t for k in ("PINHEADER", "PIN HEADER", "PIN_HEADER")):
+            return cur_stem if cur_stem in ("J", "P") else "P"
+        if any(k in t for k in ("CRYSTAL", "XTAL", "OSCILLATOR", "HC-49", "3225")):
+            return "Y"
+        if any(k in t for k in ("RELAY", "SRD-", "G5LE", "G6K")) and "ULN" not in t and "DRIVER" not in t:
+            return "K"
+        if any(k in t for k in ("SWITCH", "BUTTON", "TACT", "PUSHBUTTON")):
+            return "SW"
+        if any(k in t for k in ("CAPACITOR", "CERAMIC CAP", "ELECTROLYTIC", "C_0402", "C_0603", "C_0805", "C_1206", "CP_RADIAL")):
+            return "C"
+        if any(k in t for k in ("RESISTOR", "R_0402", "R_0603", "R_0805", "R_1206")):
+            return "R"
+        if any(k in t for k in ("LED_SMD", "LED_THT", "LED ", "DIODE", "SCHOTTKY", "1N4", "SS14", "SS34")):
+            return "D"
+        if any(k in t for k in ("INDUCTOR", "L_0603", "L_0805", "CHOKE")):
+            return "L"
+        if any(k in t for k in ("MOSFET", "BJT", "2N2222", "2N3904", "SOT-23", "TRANSISTOR")) and "REG" not in t and "LDO" not in t:
+            return "Q"
+        if any(k in t for k in ("ESP32", "ATMEGA", "STM32", "RP2040", "CH340", "AMS1117", "LM7805", "LM1117", "NE555", "ULN2003", "DHT22", "BME280", "SOIC-", "TQFP-", "LQFP-", "QFN-", "SOT-223")):
+            return "U"
+        return cur_stem
+
     for sel in raw.get("selections", []):
         lib_id = sel.get("library_id", "")
         comp = lib_by_id.get(lib_id)
@@ -308,14 +337,46 @@ Select components and return JSON."""
                 "lib": footprint.split(":")[0] if ":" in footprint else "Device",
             }
 
+        raw_ref = str(sel.get("ref", "U")).strip().upper() or "U"
+        expected_stem = _expected_prefix(comp.get("name", ""), comp.get("footprint", ""), raw_ref)
+        cur_stem = raw_ref.rstrip("0123456789") or "U"
+        # Allow LED* prefix for LEDs (otherwise normalize mismatched designator like Y1 -> C*)
+        is_led_alias = expected_stem == "D" and cur_stem == "LED"
+        if expected_stem != cur_stem and not is_led_alias:
+            logger.info("Normalized mismatched designator %s (%s) -> prefix %s*", raw_ref, comp.get("name", ""), expected_stem)
+            final_ref = unique_ref(expected_stem)
+        else:
+            final_ref = unique_ref(raw_ref)
+
+        raw_fp = (comp.get("footprint") or "").strip()
+        # Never assign an empty footprint or bogus "Device:R" to a non-resistor (e.g. Barrel_Jack, IC, LED)
+        is_bogus_res = raw_fp.upper() == "DEVICE:R" and not (
+            final_ref.startswith("R") and "RES" in f"{comp.get('name', '')} {comp.get('description', '')}".upper()
+        )
+        if not raw_fp or is_bogus_res:
+            inferred_pkg, inferred_fp, _, _ = _infer_kicad_footprint(
+                final_ref,
+                f"{comp.get('name', '')} {comp.get('description', '')} {sel.get('justification', '')}",
+            )
+            logger.info(
+                "Replaced empty/generic footprint %r for %s (%s) -> %s",
+                raw_fp, final_ref, comp.get("name", ""), inferred_fp,
+            )
+            raw_fp = inferred_fp
+            resolved_pkg = comp.get("package") or inferred_pkg
+            resolved_lib = inferred_fp.split(":")[0] if ":" in inferred_fp else comp.get("lib", "Device")
+        else:
+            resolved_pkg = comp.get("package", "SMD")
+            resolved_lib = comp.get("lib", raw_fp.split(":")[0] if ":" in raw_fp else "Device")
+
         selections.append(
             ComponentSelection(
                 node_id=sel.get("node_id", ""),
-                ref=unique_ref(sel.get("ref", "U")),
+                ref=final_ref,
                 name=comp["name"],
-                library=comp.get("lib", "Device"),
-                footprint=comp.get("footprint") or "Device:R", # Fallback to resistor if empty
-                package=comp.get("package", "SMD"),
+                library=resolved_lib,
+                footprint=raw_fp,
+                package=resolved_pkg,
                 datasheet_url=comp.get("datasheet", ""),
                 unit_cost=comp.get("unit_cost", 0.10),
                 qty=int(sel.get("qty", 1)),

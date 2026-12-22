@@ -118,51 +118,7 @@ def _generate_with_skidl(
     def get_net(name: str):
         if name not in nets:
             nets[name] = skidl.Net(name)
-        # Ensure auto-added support parts and GND return are electrically wired
-    if comps:
-        supply_net = next(
-            (n.net for n in nets if any(t in n.net.upper() for t in ("+5V", "5V", "+3V3", "3V3", "VCC", "VDD", "+12V"))),
-            "+5V",
-        )
-        pwr_src = next(
-            (c for c in comps if c.ref.upper().startswith(("J", "P")) or any(k in c.name.lower() for k in ("usb", "regulator", "ldo", "ams", "supply", "7805"))),
-            comps[0],
-        )
-        active_ic = next(
-            (c for c in comps if c.ref.upper().startswith("U")),
-            pwr_src,
-        )
-        led_comp = next(
-            (c for c in comps if c.ref.upper().startswith("LED") or (c.ref.upper().startswith("D") and "led" in c.name.lower())),
-            None,
-        )
-        # Wire auto-added decoupling cap between supply rail & GND
-        for c in comps:
-            if c.node_id == "auto_decouple":
-                for pair in ((pwr_src.ref, c.ref, supply_net), (c.ref, active_ic.ref, "GND")):
-                    if pair not in seen:
-                        seen.add(pair)
-                        nets.append(NetEntry(from_ref=pair[0], to_ref=pair[1], net=pair[2]))
-            elif c.node_id == "auto_led_r":
-                target_led = led_comp.ref if led_comp else pwr_src.ref
-                for pair in ((active_ic.ref, c.ref, "LED_DRV"), (c.ref, target_led, "LED_A")):
-                    if pair not in seen:
-                        seen.add(pair)
-                        nets.append(NetEntry(from_ref=pair[0], to_ref=pair[1], net=pair[2]))
-
-        # Guarantee an explicit GND return net linking power source, active IC, and a passive/load
-        has_gnd = any("GND" in n.net.upper() for n in nets)
-        if not has_gnd:
-            gnd_targets = [c.ref for c in comps if c.ref != pwr_src.ref and c.ref.upper().startswith(("U", "C", "D", "LED", "Q"))]
-            if not gnd_targets and len(comps) > 1:
-                gnd_targets = [comps[-1].ref]
-            for ref in gnd_targets[:4]:
-                pair = (pwr_src.ref, ref, "GND")
-                if pair not in seen:
-                    seen.add(pair)
-                    nets.append(NetEntry(from_ref=pair[0], to_ref=pair[1], net="GND"))
-
-    return nets[name]
+        return nets[name]
 
     # Create power nets
     vcc = get_net("+3V3")
@@ -383,7 +339,22 @@ def _build_net_entries(
                         nets.append(NetEntry(from_ref=pair[0], to_ref=pair[1], net=pair[2]))
             elif c.node_id == "auto_led_r":
                 target_led = led_comp.ref if led_comp else pwr_src.ref
-                for pair in ((active_ic.ref, c.ref, "LED_DRV"), (c.ref, target_led, "LED_A")):
+                # Insert resistor IN SERIES: redirect any direct non-GND feed to target_led through R
+                # so the 2-pin LED never receives both a direct rail/GPIO wire AND LED_A!
+                replaced = False
+                for existing in nets:
+                    if existing.net.upper() == "GND":
+                        continue
+                    if existing.to_ref == target_led and existing.from_ref != c.ref:
+                        existing.to_ref = c.ref
+                        replaced = True
+                    elif existing.from_ref == target_led and existing.to_ref != c.ref:
+                        existing.from_ref = c.ref
+                        replaced = True
+                series_pairs = [(c.ref, target_led, "LED_A")]
+                if not replaced:
+                    series_pairs.insert(0, (active_ic.ref, c.ref, "LED_DRV"))
+                for pair in series_pairs:
                     if pair not in seen:
                         seen.add(pair)
                         nets.append(NetEntry(from_ref=pair[0], to_ref=pair[1], net=pair[2]))

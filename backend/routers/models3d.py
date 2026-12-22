@@ -149,11 +149,12 @@ def _step_from_kicad_mod_ref(model_ref: str | None) -> str | None:
 _FALLBACK_PATTERNS: list[tuple[str, list[str]]] = [
     (r"ESP32[-_ ]?WROOM", ["rf_module:esp32-wroom-32", "rf_module:esp32-wroom-32e", "rf_module:esp32-wroom-32u"]),
     (r"ESP[-_ ]?12", ["rf_module:esp-12e", "rf_module:esp-12f"]),
-    (r"USB[-_ ]?C|TYPE[-_ ]?C", ["connector_usb:usb_c_receptacle_gct_usb4085", "connector_usb:usb_c_receptacle_hroparts_type-c-31-m-12"]),
-    (r"BARREL", ["connector_barreljack:barreljack_hor", "connector_barreljack:barreljack_wuerth"]),
+    # Always prefer symmetric standard top-mount horizontal USB-C (NOT asymmetric mid-mount USB4085!)
+    (r"USB[-_ ]?C|TYPE[-_ ]?C|USB41\d\d", ["connector_usb:usb_c_receptacle_gct_usb4105-xx-a_16p_topmnt_horizontal", "connector_usb:usb_c_receptacle_gct_usb4125-xx-x_6p_topmnt_horizontal", "connector_usb:usb_c_receptacle_amphenol_12401610e4-2a"]),
+    (r"BARREL", ["connector_barreljack:barreljack_horizontal", "connector_barreljack:barreljack_hor", "connector_barreljack:barreljack_wuerth"]),
     (r"TERMINALBLOCK.*2\.54|MPT.*2", ["terminalblock_phoenix:terminalblock_phoenix_mpt-0,5-2-2.54_1x02_p2.54mm_horizontal"]),
     (r"TERMINALBLOCK.*5\.0", ["terminalblock_phoenix:terminalblock_phoenix_mkds-1,5-2-5.08_1x02_p5.08mm_horizontal"]),
-    (r"SOT[-_ ]?223", ["package_to_sot_smd:sot-223-3_tabpin2", "package_to_sot_smd:sot-223"]),
+    (r"SOT[-_ ]?223", ["package_to_sot_smd:sot-223", "package_to_sot_smd:sot-223-3_tabpin2"]),
     (r"SOT[-_ ]?23[-_ ]?5", ["package_to_sot_smd:sot-23-5"]),
     (r"SOT[-_ ]?23", ["package_to_sot_smd:sot-23"]),
     (r"TO[-_ ]?252|DPAK", ["package_to_sot_smd:to-252-2", "package_to_sot_smd:to-252-3_tabpin2"]),
@@ -177,26 +178,25 @@ _FALLBACK_PATTERNS: list[tuple[str, list[str]]] = [
     (r"LED.*1206", ["led_smd:led_1206_3216metric"]),
     (r"SMA|DO-214AC", ["diode_smd:d_sma"]),
     (r"SMB|DO-214AA", ["diode_smd:d_smb"]),
-    (r"HC-?49", ["crystal:crystal_hc49-u_vertical", "crystal:crystal_hc49-4h_vertical"]),
+    (r"HC-?49", ["crystal:crystal_smd_3225-4pin_3.2x2.5mm", "crystal:crystal_hc49-u_vertical"]),
     (r"SW_PUSH|TACT", ["button_switch_smd:sw_spst_b3u-1000p", "button_switch_tht:sw_push_6mm"]),
-    (r"DHT22", ["sensor:aosong_dht22_pth"]),
     (r"BME280|BMP280", ["package_lga:bosch_lga-8_2.5x2.5mm_p0.65mm_clockwisepinnumbering"]),
     (r"JST_PH.*2", ["connector_jst:jst_ph_b2b-ph-k_1x02_p2.00mm_vertical"]),
     (r"JST_PH.*4", ["connector_jst:jst_ph_b4b-ph-k_1x04_p2.00mm_vertical"]),
+    (r"JST_XH.*3", ["connector_jst:jst_xh_b3b-xh-a_1x03_p2.50mm_vertical"]),
     (r"PINHEADER.*1X02", ["connector_pinheader_2.54mm:pinheader_1x02_p2.54mm_vertical"]),
     (r"PINHEADER.*1X04", ["connector_pinheader_2.54mm:pinheader_1x04_p2.54mm_vertical"]),
 ]
 
 
-# Compact low-profile SMD overrides for towering vertical THT packages so boards
-# render like sleek modern factory-assembled PCBs (never skyscrapers off-screen!)
+# Compact low-profile SMD overrides for towering vertical THT packages & asymmetric substitutes
 _LOW_PROFILE_OVERRIDES: list[tuple[str, str]] = [
     (r"TO-220.*VERTICAL|TO-220-\d", "package_to_sot_smd:sot-223"),
     (r"TO-263|D2PAK", "package_to_sot_smd:to-252-2"),
     (r"TO-92", "package_to_sot_smd:sot-23"),
     (r"RELAY_THT|SONGLE-SRD|SRD-05VDC", "relay_smd:relay_dpdt_omron_g6k-2f-y"),
     (r"HC-?49.*VERTICAL", "crystal:crystal_smd_3225-4pin_3.2x2.5mm"),
-    (r"AOSONG_DHT22|DHT11|DHT22", "package_to_sot_smd:sot-223"),
+    (r"USB_C_RECEPTACLE_GCT_USB4110|USB_C_RECEPTACLE_HRO_TYPE-C|USB4110|TYPE-C-31-M-12", "connector_usb:usb_c_receptacle_gct_usb4105-xx-a_16p_topmnt_horizontal"),
 ]
 
 
@@ -207,6 +207,9 @@ def _resolve_best(footprint: str, ref: str, name: str) -> tuple[str, str] | None
 
     fp_raw = (footprint or "").strip()
     hay_override = f"{fp_raw} {name}".upper()
+    # Don't substitute DHT22/DHT11 with a voltage regulator SOT-223 — let parametric sensor render accurately!
+    if re.search(r"AOSONG_DHT|DHT11|DHT22", hay_override):
+        return None
     for pat, target_key in _LOW_PROFILE_OVERRIDES:
         if re.search(pat, hay_override):
             hit = _BY_KEY.get(target_key)
@@ -266,6 +269,9 @@ def _resolve_best(footprint: str, ref: str, name: str) -> tuple[str, str] | None
 
     # 5. Reference prefix last-resort authentic KiCad standard part
     r_up = (ref or "").upper()
+    # Don't assign a generic resistor/IC to sensors or connectors with missing STEP
+    if re.search(r"SENSOR|DHT|BME|BMP|PIR|SONAR|HC-SR", f"{fp_raw} {name}".upper()):
+        return None
     ref_defaults: list[tuple[str, str]] = [
         ("LED", "led_smd:led_0603_1608metric"),
         ("R", "resistor_smd:r_0603_1608metric"),
@@ -340,13 +346,17 @@ def resolve_model3d(
         return {"found": False, "url": None}
     rel_path, match_type = res
     lib_dir, filename = rel_path.split("/", 1)
+    model_stem = Path(filename).stem
+    # Report whether this is a true 1:1 KiCad footprint match or a substitute model
+    is_exact = match_type in ("kicad_mod_exact", "exact", "exact_stem")
     return {
         "found": True,
         "url": f"/models3d/file/{rel_path}",
         "library": lib_dir[:-len(".3dshapes")] if lib_dir.endswith(".3dshapes") else lib_dir,
-        "model": Path(filename).stem,
+        "model": model_stem,
         "path": rel_path,
         "match_type": match_type,
+        "is_exact": is_exact,
     }
 
 

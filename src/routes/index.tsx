@@ -16,10 +16,9 @@ import {
 import { cn } from "@/lib/utils";
 import { Logo } from "@/components/flowcad/Logo";
 import { ThemeToggle } from "@/components/flowcad/ThemeToggle";
-import {
-  PcbIsometricPreview,
-  shortProjectName,
-} from "@/components/flowcad/PcbIsometricPreview";
+import { AccountMenu } from "@/components/flowcad/AccountMenu";
+import { useAuth } from "@/lib/auth-context";
+import { PcbIsometricPreview, shortProjectName } from "@/components/flowcad/PcbIsometricPreview";
 import { Button } from "@/components/ui/button";
 import {
   AlertDialog,
@@ -123,6 +122,7 @@ function Landing() {
   const [highlightedSection, setHighlightedSection] = useState<SectionId | null>(null);
   const [pendingDelete, setPendingDelete] = useState<ProjectSummary | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const { user, loading: authLoading } = useAuth();
   const navigate = useNavigate();
 
   const scrollToSection = (id: SectionId, updateHash = true) => {
@@ -143,7 +143,9 @@ function Landing() {
   };
 
   useEffect(() => {
+    if (authLoading) return;
     let active = true;
+    setLoadingProjects(true);
     void listSavedProjects(12).then((rows) => {
       if (!active) return;
       setProjects(rows);
@@ -152,7 +154,7 @@ function Landing() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [authLoading, user?.id]);
 
   // Scroll to hash on direct load (e.g. /#features) and track active nav item on scroll
   useEffect(() => {
@@ -245,6 +247,7 @@ function Landing() {
           </nav>
           <div className="ml-auto flex items-center gap-2">
             <ThemeToggle />
+            <AccountMenu />
             <Button size="sm" className="text-[13px] font-medium" onClick={openBlankProject}>
               <Plus className="size-4" /> New Project
             </Button>
@@ -267,9 +270,7 @@ function Landing() {
                 }}
                 className={cn(
                   "shrink-0 rounded-md px-2.5 py-1 font-mono text-[11px] font-medium tracking-wider uppercase transition-colors",
-                  isActive
-                    ? "bg-primary/12 text-primary"
-                    : "text-foreground/75 hover:text-primary",
+                  isActive ? "bg-primary/12 text-primary" : "text-foreground/75 hover:text-primary",
                 )}
               >
                 {item.label}
@@ -540,8 +541,8 @@ function Landing() {
                   <span className="font-semibold text-foreground">
                     {shortProjectName(pendingDelete)}
                   </span>{" "}
-                  along with its schematic, PCB layout, 3D model, and saved files. This action cannot
-                  be undone.
+                  along with its schematic, PCB layout, 3D model, and saved files. This action
+                  cannot be undone.
                 </>
               ) : null}
             </AlertDialogDescription>

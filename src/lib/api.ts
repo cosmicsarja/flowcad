@@ -105,13 +105,29 @@ export async function probeBackend(): Promise<boolean> {
   }
 }
 
+import { supabase } from "@/integrations/supabase/client";
+
+async function authHeaders(extra?: Record<string, string>): Promise<Record<string, string>> {
+  const headers: Record<string, string> = { ...(extra ?? {}) };
+  try {
+    const { data } = await supabase.auth.getSession();
+    const token = data.session?.access_token;
+    if (token) {
+      headers["Authorization"] = `Bearer ${token}`;
+    }
+  } catch {
+    // Guest / unauthenticated call
+  }
+  return headers;
+}
+
 export async function apiPost<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
   const url = `${API_BASE}${path}`;
   let res: Response;
   try {
     res = await fetch(url, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: await authHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(body),
       signal: signal ?? null,
     });
@@ -129,7 +145,10 @@ export async function apiGet<T>(path: string, signal?: AbortSignal): Promise<T> 
   const url = `${API_BASE}${path}`;
   let res: Response;
   try {
-    res = await fetch(url, { signal: signal ?? null });
+    res = await fetch(url, {
+      headers: await authHeaders(),
+      signal: signal ?? null,
+    });
   } catch (err) {
     throw new ApiNetworkError(url, err);
   }
@@ -146,7 +165,7 @@ export async function apiPatch<T>(path: string, body: unknown, signal?: AbortSig
   try {
     res = await fetch(url, {
       method: "PATCH",
-      headers: { "Content-Type": "application/json" },
+      headers: await authHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(body),
       signal: signal ?? null,
     });
@@ -164,7 +183,11 @@ export async function apiDelete<T>(path: string, signal?: AbortSignal): Promise<
   const url = `${API_BASE}${path}`;
   let res: Response;
   try {
-    res = await fetch(url, { method: "DELETE", signal: signal ?? null });
+    res = await fetch(url, {
+      method: "DELETE",
+      headers: await authHeaders(),
+      signal: signal ?? null,
+    });
   } catch (err) {
     throw new ApiNetworkError(url, err);
   }

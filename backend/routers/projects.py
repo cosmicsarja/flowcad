@@ -31,10 +31,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Query, BackgroundTasks
+from fastapi import APIRouter, HTTPException, Header, Query, BackgroundTasks
 from fastapi.responses import FileResponse
 
 from core import supabase_client as db
+from core.auth import get_verified_user_id
 from core.config import settings
 from models.pipeline import (
     GenerationStatus,
@@ -217,14 +218,14 @@ def _set_project_status(project_id: str, status: GenerationStatus, extra: dict |
 def _extract_project_summary_fields(design_state: dict) -> dict:
     """Derive top-level summary columns from design_state for fast listing."""
     patch: dict = {}
-    board = design_state.get("board") or (design_state.get("layout") or {})
-    bw = board.get("w") or board.get("board_w_mm")
-    bh = board.get("h") or board.get("board_h_mm")
+    lay = design_state.get("layout") or {}
+    bw = lay.get("board_w_mm") or (design_state.get("board") or {}).get("w")
+    bh = lay.get("board_h_mm") or (design_state.get("board") or {}).get("h")
     if isinstance(bw, (int, float)) and bw > 0:
         patch["board_width_mm"] = round(float(bw), 3)
     if isinstance(bh, (int, float)) and bh > 0:
         patch["board_height_mm"] = round(float(bh), 3)
-    layers = (design_state.get("layout") or {}).get("layers")
+    layers = lay.get("layers")
     if layers in (1, 2, 4, 6, 8):
         patch["layers"] = int(layers)
     bom_total = design_state.get("bom_total")
@@ -472,7 +473,7 @@ def _run_pipeline(
     # ── Success: finalise project row ─────────────────────────────────────────
     _set_project_status(project_id, GenerationStatus.done, {
         "design_state": design_state,
-        "name": _short_project_name(prompt, reqs.microcontroller),
+        "name": _short_project_name(body.prompt, reqs.microcontroller or ""),
     })
 
     # Async snapshot to project_versions and profile update
@@ -519,13 +520,15 @@ def generate_project(
     body: GenerateProjectInput,
     background_tasks: BackgroundTasks,
     user_id: Optional[str] = Query(None, description="Override user_id for dev/testing"),
+    authorization: Optional[str] = Header(None),
 ):
     """
     Orchestrate all 8 pipeline stages for the given project in the background.
     Returns immediately so cloud load balancers do not timeout the connection.
     Writes incremental progress to Supabase after each stage.
     """
-    resolved_user = _resolve_user_id(user_id or body.user_id)
+    verified_uid = get_verified_user_id(authorization)
+    resolved_user = verified_uid or _resolve_user_id(user_id or body.user_id)
 
     # ── 1. Check usage limit ─────────────────────────────────────────────────
     _check_usage_limit(resolved_user)
@@ -691,9 +694,14 @@ def _extract_preview_layout(ds: dict) -> dict | None:
 
 
 @router.get("/projects")
-def list_projects(limit: int = Query(50, ge=1, le=200)):
-    """Return recent saved projects from Supabase merged with local file cache."""
+def list_projects(
+    limit: int = Query(50, ge=1, le=200),
+    authorization: Optional[str] = Header(None),
+):
+    """Return saved projects scoped to the verified signed-in user (or guest/public when signed out)."""
+    auth_user_id = get_verified_user_id(authorization)
     by_id: dict[str, dict] = {}
+    owner_by_id: dict[str, Optional[str]] = {}
 
     # 1. Supabase (authoritative when configured)
     rows = db.select("v_project_summaries", {}, limit=limit)
@@ -704,10 +712,20 @@ def list_projects(limit: int = Query(50, ge=1, le=200)):
             pid = r.get("id")
             if not pid or r.get("is_archived"):
                 continue
+            row_uid = r.get("user_id")
+            owner_by_id[pid] = str(row_uid) if row_uid else None
+            # Per-user scoping: signed-in sees own projects; guest sees non-UUID / public projects
+            if auth_user_id:
+                if owner_by_id[pid] != auth_user_id:
+                    continue
+            else:
+                if _is_valid_uuid(owner_by_id[pid]) and not r.get("is_public"):
+                    continue
             raw_name = r.get("display_name") or r.get("name") or r.get("title") or ""
             clean_name = _clean_display_name(raw_name, r.get("prompt") or "")
             by_id[pid] = {
                 "id": pid,
+                "user_id": owner_by_id[pid],
                 "name": clean_name,
                 "title": clean_name,
                 "prompt": r.get("prompt") or "",
@@ -727,37 +745,74 @@ def list_projects(limit: int = Query(50, ge=1, le=200)):
                 "created_at": r.get("created_at") or _now_iso(),
             }
 
-    # 2. Local file-backed store (ensures in-flight / offline projects always show up + fast previews)
+    def _live_counts_and_summary(ds: dict) -> dict:
+        lay = ds.get("layout") or {}
+        comps = (ds.get("components") or {}).get("components") or []
+        placement = lay.get("placement") or []
+        part_count = len(placement) or len(comps) or len(ds.get("parts") or [])
+        net_index = lay.get("net_index") or {}
+        netlist_nets = (ds.get("netlist") or {}).get("nets") or []
+        net_count = len(net_index) or len(netlist_nets) or len(ds.get("nets") or [])
+        summary = _extract_project_summary_fields(ds)
+        return {
+            "part_count": part_count,
+            "net_count": net_count,
+            **summary,
+        }
+
+    # 2. Local file-backed store (ensures in-flight / offline / edited counts stay exact + fast previews)
     with _STORE_LOCK:
         local = _store_load()
     for pid, r in local.items():
         ds = r.get("design_state") or {}
         preview = _extract_preview_layout(ds)
+        live = _live_counts_and_summary(ds)
         if pid in by_id:
-            if not by_id[pid]["part_count"] and ds.get("parts"):
-                by_id[pid]["part_count"] = len(ds.get("parts") or [])
-            if not by_id[pid]["net_count"] and ds.get("nets"):
-                by_id[pid]["net_count"] = len(ds.get("nets") or [])
+            if live["part_count"]:
+                by_id[pid]["part_count"] = live["part_count"]
+            if live["net_count"]:
+                by_id[pid]["net_count"] = live["net_count"]
+            if live.get("board_width_mm"):
+                by_id[pid]["board_width_mm"] = float(live["board_width_mm"])
+            if live.get("board_height_mm"):
+                by_id[pid]["board_height_mm"] = float(live["board_height_mm"])
+            if live.get("layers"):
+                by_id[pid]["layers"] = int(live["layers"])
+            if live.get("confidence_score"):
+                by_id[pid]["confidence_score"] = int(live["confidence_score"])
+            if live.get("bom_total_usd") is not None:
+                by_id[pid]["bom_total_usd"] = float(live["bom_total_usd"])
+                by_id[pid]["bom_total_inr"] = float(live["bom_total_inr"])
+            if ds.get("stage") == "done":
+                by_id[pid]["status"] = "done"
             if preview:
                 by_id[pid]["preview"] = preview
             continue
-        summary = _extract_project_summary_fields(ds)
         raw_name = r.get("name") or r.get("title") or ""
         clean_name = _clean_display_name(raw_name, r.get("prompt") or "")
+        local_uid = str(r.get("user_id")) if r.get("user_id") else None
+        # Match the same per-user visibility rules for local-only cache rows
+        if auth_user_id:
+            if local_uid != auth_user_id:
+                continue
+        else:
+            if _is_valid_uuid(local_uid) and not r.get("is_public"):
+                continue
         by_id[pid] = {
             "id": pid,
+            "user_id": local_uid,
             "name": clean_name,
             "title": clean_name,
             "prompt": r.get("prompt") or "",
-            "status": r.get("status") or "draft",
-            "board_width_mm": float(r.get("board_width_mm") or summary.get("board_width_mm") or 60),
-            "board_height_mm": float(r.get("board_height_mm") or summary.get("board_height_mm") or 45),
-            "layers": int(r.get("layers") or summary.get("layers") or 2),
-            "confidence_score": int(r.get("confidence_score") or summary.get("confidence_score") or 0),
-            "bom_total_usd": float(r.get("bom_total_usd") or summary.get("bom_total_usd") or 0),
-            "bom_total_inr": float(r.get("bom_total_inr") or summary.get("bom_total_inr") or 0),
-            "part_count": len(ds.get("parts") or []),
-            "net_count": len(ds.get("nets") or []),
+            "status": "done" if ds.get("stage") == "done" else (r.get("status") or "draft"),
+            "board_width_mm": float(live.get("board_width_mm") or r.get("board_width_mm") or 60),
+            "board_height_mm": float(live.get("board_height_mm") or r.get("board_height_mm") or 45),
+            "layers": int(live.get("layers") or r.get("layers") or 2),
+            "confidence_score": int(live.get("confidence_score") or r.get("confidence_score") or 0),
+            "bom_total_usd": float(live.get("bom_total_usd") if live.get("bom_total_usd") is not None else (r.get("bom_total_usd") or 0)),
+            "bom_total_inr": float(live.get("bom_total_inr") if live.get("bom_total_inr") is not None else (r.get("bom_total_inr") or 0)),
+            "part_count": live["part_count"],
+            "net_count": live["net_count"],
             "version_count": 0,
             "is_public": bool(r.get("is_public")),
             "share_enabled": bool(r.get("share_enabled")),
@@ -768,10 +823,11 @@ def list_projects(limit: int = Query(50, ge=1, le=200)):
 
     # 3. For any Supabase rows missing a cached preview, fetch their design_state layout once
     missing_preview = [pid for pid, item in by_id.items() if not item.get("preview")]
-    if missing_preview and db.client:
+    sb_client = db._get_client()
+    if missing_preview and sb_client:
         try:
             resp = (
-                db.client.table("projects")
+                sb_client.table("projects")
                 .select("id, design_state")
                 .in_("id", missing_preview[:limit])
                 .execute()
@@ -793,8 +849,17 @@ def list_projects(limit: int = Query(50, ge=1, le=200)):
 # ── DELETE project ───────────────────────────────────────────────────────────
 
 @router.delete("/projects/{project_id}")
-def delete_project(project_id: str):
-    """Delete a project from local store and Supabase."""
+def delete_project(project_id: str, authorization: Optional[str] = Header(None)):
+    """Delete a project from local store and Supabase (enforces ownership for user-owned rows)."""
+    auth_user_id = get_verified_user_id(authorization)
+    existing = _mem_get(project_id)
+    if not existing:
+        rows = db.select("projects", {"id": project_id})
+        existing = rows[0] if rows else None
+    owner_uid = str(existing.get("user_id")) if existing and existing.get("user_id") else None
+    if _is_valid_uuid(owner_uid) and auth_user_id != owner_uid:
+        raise HTTPException(status_code=403, detail="You do not have permission to delete this project.")
+
     with _STORE_LOCK:
         store = _store_load()
         removed_local = store.pop(project_id, None) is not None

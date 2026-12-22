@@ -3,16 +3,12 @@ import { useEffect, useState } from "react";
 import { Download, FileCheck2, ArrowLeft, Package, Loader2 } from "lucide-react";
 import { Logo } from "@/components/flowcad/Logo";
 import { ThemeToggle } from "@/components/flowcad/ThemeToggle";
+import { AccountMenu } from "@/components/flowcad/AccountMenu";
 import { Button } from "@/components/ui/button";
 import { MeterBar, StatusBadge } from "@/components/flowcad/StatusBadge";
 import { exportArtifacts } from "@/lib/flowcad-data";
 import { bomTotalNow, fmtINR, loadProject, useDesign } from "@/lib/design-store";
-import {
-  artifactFiles,
-  artifactFormats,
-  generateAll,
-  generateArtifact,
-} from "@/lib/export-files";
+import { artifactFiles, artifactFormats, generateAll, generateArtifact } from "@/lib/export-files";
 
 export const Route = createFileRoute("/export")({
   validateSearch: (search: Record<string, unknown>) => ({
@@ -82,6 +78,7 @@ function ExportPage() {
           <span className="label-mono hidden sm:inline">/ export</span>
           <div className="ml-auto flex items-center gap-2">
             <ThemeToggle />
+            <AccountMenu compact />
             <Button variant="ghost" size="sm" className="text-[12px]" asChild>
               {projectId ? (
                 <Link to="/project/$id" params={{ id: projectId }}>

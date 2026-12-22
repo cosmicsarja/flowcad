@@ -22,8 +22,12 @@ class Settings(BaseSettings):
     # Default: prefer gemini-2.5-flash; auto-fallback to gemini-3.5-flash at runtime
     gemini_model: str = "gemini-3.8-flash"
 
-    # Groq (free, open-source models — primary LLM provider)
+    # Groq (free, fast open-source models — fallback LLM provider)
     groq_api_key: str = ""
+
+    # Meta Model API (https://api.meta.ai/v1 — Muse models fallback)
+    meta_api_key: str = ""
+    meta_model: str = "muse-spark-1.3"
 
     # OpenAI (fallback)
     openai_api_key: str = ""

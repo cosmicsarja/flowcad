@@ -38,10 +38,7 @@ import {
   type PcbMaterialLibrary,
   type SolderMaskColor,
 } from "@/lib/pcb-materials";
-import {
-  resolveComponentSpec,
-  type ComponentModelSpec,
-} from "@/lib/pcb-model-registry";
+import { resolveComponentSpec, type ComponentModelSpec } from "@/lib/pcb-model-registry";
 import { buildRealisticComponent } from "@/lib/pcb-component-builder";
 import { cn } from "@/lib/utils";
 
@@ -120,6 +117,87 @@ function createBoardShape(
   return s;
 }
 
+interface SilkscreenBoardMeta {
+  projectTitle: string;
+  netCount: number;
+  confidence: number;
+  status: string;
+  keepouts?: LayoutData["keepouts"];
+}
+
+function shortSilkName(p: Part): string {
+  const n = (p.name || p.value || "").trim();
+  const r = p.ref.toUpperCase();
+  if (/USB[-_ ]?C|USB41\d\d/i.test(n)) return "USB-C 5V";
+  if (/BARREL|DC[-_ ]?JACK/i.test(n)) return "DC 12V IN";
+  if (/ESP32.*WROOM/i.test(n)) return "ESP32-WROOM";
+  if (/ATMEGA328/i.test(n)) return "ATmega328P";
+  if (/AMS1117/i.test(n)) return n.match(/AMS1117[-0-9.]*/i)?.[0] ?? "AMS1117";
+  if (/LM7805/i.test(n)) return "LM7805 5V";
+  if (/CH340/i.test(n)) return "CH340G";
+  if (/ULN2003/i.test(n)) return "ULN2003A";
+  if (/SRD-05|RELAY/i.test(n)) return "RELAY 5V";
+  if (/DHT22/i.test(n)) return "DHT22";
+  if (/BME280/i.test(n)) return "BME280";
+  if (/TERMINAL/i.test(n)) return "TERMINAL";
+  if (/HEADER|PINHEADER/i.test(n)) return n.replace(/Pin Header\s*/i, "HDR ").slice(0, 12);
+  if (/SOIL/i.test(n)) return "SOIL PROBE";
+  if (/TACT|SWITCH|RESET|BUTTON/i.test(n)) return /BOOT/i.test(n) ? "BOOT" : "RESET";
+  if (/CRYSTAL|XTAL|MHZ/i.test(n)) return n.match(/\d+\s*MHz/i)?.[0] ?? "XTAL";
+  if (/LED/i.test(n) || r.startsWith("LED")) {
+    const col = n.match(/RED|GREEN|BLUE|YELLOW|AMBER|WHITE/i)?.[0];
+    return col ? `LED ${col.toUpperCase()}` : "LED";
+  }
+  if (/CAP/i.test(n) || r.startsWith("C")) {
+    const val = n.match(/\d+(?:\.\d+)?\s*[µuUnNpP]F/)?.[0];
+    return val ? val.replace(/u/i, "µ") : (p.value || "CAP").slice(0, 8);
+  }
+  if (/RES|Ω|OHM|\d+R\b/i.test(n) || r.startsWith("R")) {
+    const val = n.match(/\d+(?:\.\d+)?\s*[kKM]?(?:Ω|ohm|R)\b/i)?.[0];
+    return val ? val.replace(/ohm/i, "Ω") : (p.value || "RES").slice(0, 8);
+  }
+  return n.slice(0, 14);
+}
+
+function drawFlowCadMark(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  size: number,
+  color: string,
+) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  ctx.lineWidth = Math.max(1.5, size * 0.11);
+  ctx.beginPath();
+  ctx.roundRect(0, 0, size, size, size * 0.22);
+  ctx.stroke();
+  // Mini chip pins
+  const pinLen = size * 0.22;
+  ctx.beginPath();
+  ctx.moveTo(size * 0.28, -pinLen * 0.6);
+  ctx.lineTo(size * 0.28, 0);
+  ctx.moveTo(size * 0.72, -pinLen * 0.6);
+  ctx.lineTo(size * 0.72, 0);
+  ctx.moveTo(size * 0.28, size);
+  ctx.lineTo(size * 0.28, size + pinLen * 0.6);
+  ctx.moveTo(size * 0.72, size);
+  ctx.lineTo(size * 0.72, size + pinLen * 0.6);
+  ctx.stroke();
+  // Trace diagonal inside emblem
+  ctx.beginPath();
+  ctx.moveTo(size * 0.22, size * 0.72);
+  ctx.lineTo(size * 0.48, size * 0.48);
+  ctx.lineTo(size * 0.76, size * 0.48);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(size * 0.76, size * 0.48, size * 0.1, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
 function buildSilkscreenTexture(
   bwMm: number,
   bhMm: number,
@@ -128,16 +206,18 @@ function buildSilkscreenTexture(
   layers: number,
   silkColor: string,
   thicknessMm: number,
+  meta: SilkscreenBoardMeta,
 ): THREE.CanvasTexture {
-  const pxPerMm = 20;
+  const pxPerMm = Math.min(28, Math.max(18, 2200 / Math.max(bwMm, bhMm, 20)));
   const canvas = document.createElement("canvas");
-  canvas.width = Math.max(256, Math.round(bwMm * pxPerMm));
-  canvas.height = Math.max(256, Math.round(bhMm * pxPerMm));
+  canvas.width = Math.max(512, Math.round(bwMm * pxPerMm));
+  canvas.height = Math.max(512, Math.round(bhMm * pxPerMm));
   const ctx = canvas.getContext("2d")!;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-  const inset = 0.65 * pxPerMm;
-  const r = Math.max(0.5, cornerRadiusMm - 0.6) * pxPerMm;
+  // Outer perimeter silkscreen border
+  const inset = 0.7 * pxPerMm;
+  const r = Math.max(0.5, cornerRadiusMm - 0.55) * pxPerMm;
   ctx.strokeStyle = silkColor;
   ctx.globalAlpha = 0.72;
   ctx.lineWidth = Math.max(2, 0.14 * pxPerMm);
@@ -145,47 +225,322 @@ function buildSilkscreenTexture(
   ctx.roundRect(inset, inset, canvas.width - inset * 2, canvas.height - inset * 2, r);
   ctx.stroke();
 
-  ctx.globalAlpha = 0.92;
+  // Subtle inner corner tick marks (professional fab frame)
+  const tickLen = 2.6 * pxPerMm;
+  ctx.globalAlpha = 0.5;
+  ctx.lineWidth = Math.max(1.4, 0.09 * pxPerMm);
+  for (const [cx, cy, sx, sy] of [
+    [inset * 1.9, inset * 1.9, 1, 1],
+    [canvas.width - inset * 1.9, inset * 1.9, -1, 1],
+    [inset * 1.9, canvas.height - inset * 1.9, 1, -1],
+    [canvas.width - inset * 1.9, canvas.height - inset * 1.9, -1, -1],
+  ] as const) {
+    ctx.beginPath();
+    ctx.moveTo(cx, cy + sy * tickLen * 0.6);
+    ctx.lineTo(cx, cy);
+    ctx.lineTo(cx + sx * tickLen * 0.6, cy);
+    ctx.stroke();
+  }
+
+  // RF Antenna Keepout hatched zone (if present)
+  if (meta.keepouts && meta.keepouts.length > 0) {
+    for (const ko of meta.keepouts) {
+      if (ko.polygon.length < 3) continue;
+      ctx.save();
+      ctx.beginPath();
+      ko.polygon.forEach(([x, y], i) => {
+        if (i === 0) ctx.moveTo(x * pxPerMm, y * pxPerMm);
+        else ctx.lineTo(x * pxPerMm, y * pxPerMm);
+      });
+      ctx.closePath();
+      ctx.strokeStyle = silkColor;
+      ctx.globalAlpha = 0.5;
+      ctx.setLineDash([0.7 * pxPerMm, 0.5 * pxPerMm]);
+      ctx.lineWidth = Math.max(1.5, 0.1 * pxPerMm);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      const xs = ko.polygon.map((pt) => pt[0]);
+      const ys = ko.polygon.map((pt) => pt[1]);
+      const kx = ((Math.min(...xs) + Math.max(...xs)) / 2) * pxPerMm;
+      const ky = (Math.min(...ys) + 1.0) * pxPerMm;
+      ctx.globalAlpha = 0.68;
+      ctx.fillStyle = silkColor;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.font = `600 ${Math.round(0.68 * pxPerMm)}px 'JetBrains Mono', ui-monospace, monospace`;
+      ctx.fillText("RF ANTENNA KEEPOUT", kx, ky);
+      ctx.restore();
+    }
+  }
+
+  // Subtle top-right FlowCAD watermark emblem inside the board
+  const wmSize = Math.max(16, Math.min(28, 1.85 * pxPerMm));
+  ctx.globalAlpha = 0.72;
+  const wmText = "FlowCAD";
+  ctx.font = `700 ${Math.round(0.95 * pxPerMm)}px 'JetBrains Mono', ui-monospace, monospace`;
+  const wmTextW = ctx.measureText(wmText).width;
+  const wmX = canvas.width - 2.4 * pxPerMm - wmTextW;
+  const wmY = 2.0 * pxPerMm;
+  drawFlowCadMark(ctx, wmX - wmSize - 0.55 * pxPerMm, wmY - wmSize * 0.48, wmSize, silkColor);
   ctx.fillStyle = silkColor;
-  ctx.font = `600 ${Math.round(1.1 * pxPerMm)}px 'JetBrains Mono', ui-monospace, monospace`;
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.fillText(wmText, wmX, wmY);
+  ctx.globalAlpha = 0.52;
+  ctx.font = `500 ${Math.round(0.54 * pxPerMm)}px 'JetBrains Mono', ui-monospace, monospace`;
+  ctx.fillText("REV 1.0", wmX, wmY + 0.92 * pxPerMm);
+
+  // Draw EVERY component's courtyard outline, pin-1 dot, designator AND readable name/value
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-
   for (const p of parts) {
     if (p.side === "bottom") continue;
     const xMm = p.px / 9;
     const yMm = p.py / 9;
     const wMm = Math.max(1.2, p.pw / 9);
-    const hMm = Math.max(1.0, p.ph / 9);
+    const hMm = Math.max(0.85, p.ph / 9);
     const cx = (xMm + wMm / 2) * pxPerMm;
     const cy = (yMm + hMm / 2) * pxPerMm;
     const rw = wMm * pxPerMm;
     const rh = hMm * pxPerMm;
+    const isTiny = Math.max(wMm, hMm) <= 3.6;
 
+    // 1. Rotated footprint outline + Pin-1 indicator
     ctx.save();
     ctx.translate(cx, cy);
+    const rot90 = Math.abs(Math.round((p.rotation || 0) / 90)) % 2 === 1;
+    const localW = rot90 ? rh : rw;
+    const localH = rot90 ? rw : rh;
     if (p.rotation) ctx.rotate((p.rotation * Math.PI) / 180);
     ctx.strokeStyle = silkColor;
-    ctx.globalAlpha = 0.5;
-    ctx.lineWidth = Math.max(1.4, 0.11 * pxPerMm);
-    ctx.strokeRect(-rw / 2, -rh / 2, rw, rh);
-
+    ctx.globalAlpha = 0.52;
+    ctx.lineWidth = Math.max(1.2, 0.09 * pxPerMm);
+    ctx.strokeRect(-localW / 2, -localH / 2, localW, localH);
     ctx.globalAlpha = 0.95;
+    ctx.fillStyle = silkColor;
     ctx.beginPath();
-    ctx.arc(-rw / 2 - 0.35 * pxPerMm, -rh / 2, Math.max(2, 0.24 * pxPerMm), 0, Math.PI * 2);
+    ctx.arc(
+      -localW / 2 - 0.3 * pxPerMm,
+      -localH / 2 + 0.1 * pxPerMm,
+      Math.max(1.8, 0.22 * pxPerMm),
+      0,
+      Math.PI * 2,
+    );
     ctx.fill();
-    ctx.fillText(p.ref, 0, -rh / 2 - 0.85 * pxPerMm);
     ctx.restore();
+
+    // 2. Upright readable Reference Designator + Short Component Name
+    const shortName = shortSilkName(p);
+    const refPx = Math.round((isTiny ? 0.72 : 1.02) * pxPerMm);
+    const namePx = Math.round((isTiny ? 0.54 : 0.68) * pxPerMm);
+
+    // Place label just above footprint (or below if too close to top edge!)
+    const roomAbove = yMm > 3.0;
+    const refY = roomAbove
+      ? cy - rh / 2 - (isTiny ? 0.85 : 1.15) * pxPerMm
+      : cy + rh / 2 + (isTiny ? 0.85 : 1.1) * pxPerMm;
+    const nameY = roomAbove
+      ? refY - (isTiny ? 0.72 : 0.92) * pxPerMm
+      : refY + (isTiny ? 0.72 : 0.92) * pxPerMm;
+
+    // Edge-connector clamp so text never clips outside board perimeter
+    const clampedX = Math.max(4.5 * pxPerMm, Math.min(canvas.width - 4.5 * pxPerMm, cx));
+    const clampedRefY = Math.max(1.5 * pxPerMm, Math.min(canvas.height - 2.9 * pxPerMm, refY));
+    const clampedNameY = Math.max(1.1 * pxPerMm, Math.min(canvas.height - 2.3 * pxPerMm, nameY));
+
+    ctx.fillStyle = silkColor;
+    ctx.globalAlpha = 0.96;
+    ctx.font = `700 ${refPx}px 'JetBrains Mono', ui-monospace, monospace`;
+    ctx.fillText(p.ref, clampedX, clampedRefY);
+
+    if (shortName && shortName.toUpperCase() !== p.ref.toUpperCase()) {
+      ctx.globalAlpha = 0.78;
+      ctx.font = `500 ${namePx}px 'JetBrains Mono', ui-monospace, monospace`;
+      ctx.fillText(shortName, clampedX, clampedNameY);
+    }
+
+    // Extra edge-port callout arrow for left-edge USB-C / DC Barrel Jack
+    const tagUp = `${p.ref} ${p.name}`.toUpperCase();
+    if (
+      xMm < 1.5 &&
+      (tagUp.includes("USB") || tagUp.includes("BARREL") || tagUp.includes("JACK"))
+    ) {
+      ctx.save();
+      ctx.globalAlpha = 0.88;
+      ctx.font = `700 ${Math.round(0.65 * pxPerMm)}px 'JetBrains Mono', ui-monospace, monospace`;
+      ctx.textAlign = "left";
+      ctx.fillText(
+        tagUp.includes("USB") ? "◄ USB-C IN" : "◄ DC IN",
+        (xMm + wMm + 0.5) * pxPerMm,
+        cy,
+      );
+      ctx.restore();
+    }
   }
 
-  ctx.globalAlpha = 0.68;
-  ctx.textAlign = "left";
-  ctx.font = `500 ${Math.round(0.8 * pxPerMm)}px 'JetBrains Mono', ui-monospace, monospace`;
-  ctx.fillText(
-    `FLOWCAD · ${bwMm.toFixed(1)}×${bhMm.toFixed(1)}MM · ${layers}L FR-4 · ${thicknessMm.toFixed(1)}MM`,
+  // Bottom manufacturing legend bar (project name + dimensions + stackup + verification)
+  const cleanTitle = (meta.projectTitle || "FLOWCAD PCB").toUpperCase().slice(0, 26);
+  const footY = canvas.height - 1.55 * pxPerMm;
+  const barH = 0.08 * pxPerMm;
+  ctx.globalAlpha = 0.4;
+  ctx.fillStyle = silkColor;
+  ctx.fillRect(
     1.8 * pxPerMm,
-    canvas.height - 1.3 * pxPerMm,
+    footY - 1.15 * pxPerMm,
+    canvas.width - 3.6 * pxPerMm,
+    Math.max(1, barH),
   );
+
+  ctx.globalAlpha = 0.9;
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.font = `700 ${Math.round(0.76 * pxPerMm)}px 'JetBrains Mono', ui-monospace, monospace`;
+  ctx.fillText(cleanTitle, 1.9 * pxPerMm, footY);
+
+  ctx.textAlign = "right";
+  ctx.globalAlpha = 0.78;
+  ctx.font = `500 ${Math.round(0.62 * pxPerMm)}px 'JetBrains Mono', ui-monospace, monospace`;
+  const specLine = `${bwMm.toFixed(1)}×${bhMm.toFixed(1)}MM · ${layers}L FR-4 · ${thicknessMm.toFixed(1)}MM · ${parts.length}P · ${meta.netCount}N${meta.confidence > 0 ? ` · ${meta.status} ${meta.confidence}%` : ""}`;
+  ctx.fillText(specLine, canvas.width - 1.9 * pxPerMm, footY);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
+}
+
+/**
+ * Factory-grade Bottom Silkscreen (`B.SilkS`): FlowCAD watermark emblem,
+ * project nameplate, complete PCB specification table, verification badge,
+ * and manufacturing barcode (reads upright when orbiting under the board!).
+ */
+function buildBottomSilkscreenTexture(
+  bwMm: number,
+  bhMm: number,
+  cornerRadiusMm: number,
+  parts: Part[],
+  layers: number,
+  silkColor: string,
+  thicknessMm: number,
+  meta: SilkscreenBoardMeta,
+): THREE.CanvasTexture {
+  const pxPerMm = Math.min(24, Math.max(16, 1800 / Math.max(bwMm, bhMm, 20)));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(512, Math.round(bwMm * pxPerMm));
+  canvas.height = Math.max(512, Math.round(bhMm * pxPerMm));
+  const ctx = canvas.getContext("2d")!;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  // Double engineering perimeter frame
+  const inset = 0.9 * pxPerMm;
+  const r = Math.max(0.5, cornerRadiusMm - 0.6) * pxPerMm;
+  ctx.strokeStyle = silkColor;
+  ctx.globalAlpha = 0.65;
+  ctx.lineWidth = Math.max(2, 0.14 * pxPerMm);
+  ctx.beginPath();
+  ctx.roundRect(inset, inset, canvas.width - inset * 2, canvas.height - inset * 2, r);
+  ctx.stroke();
+
+  // Giant subtle diagonal FlowCAD watermark across the back surface
+  ctx.save();
+  ctx.translate(canvas.width / 2, canvas.height / 2);
+  ctx.rotate(-0.24);
+  ctx.globalAlpha = 0.11;
+  ctx.fillStyle = silkColor;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.font = `800 ${Math.round(Math.min(bwMm, bhMm) * 0.24 * pxPerMm)}px 'Inter', ui-sans-serif, sans-serif`;
+  ctx.fillText("FlowCAD", 0, 0);
+  ctx.restore();
+
+  // Centered brand header & nameplate
+  const cx = canvas.width / 2;
+  const topY = canvas.height * 0.22;
+  const logoSz = Math.round(Math.min(bwMm, bhMm) * 0.095 * pxPerMm);
+  ctx.globalAlpha = 0.92;
+  drawFlowCadMark(ctx, cx - logoSz * 3.1, topY - logoSz * 0.5, logoSz, silkColor);
+  ctx.fillStyle = silkColor;
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.font = `700 ${Math.round(logoSz * 0.95)}px 'JetBrains Mono', ui-monospace, monospace`;
+  ctx.fillText("FlowCAD", cx - logoSz * 1.75, topY);
+
+  ctx.textAlign = "center";
+  ctx.globalAlpha = 0.62;
+  ctx.font = `500 ${Math.round(0.62 * pxPerMm)}px 'JetBrains Mono', ui-monospace, monospace`;
+  ctx.fillText("AI-GENERATED PRODUCTION PCB · IPC-2221 CLASS 2", cx, topY + logoSz * 0.92);
+
+  // Project Title
+  const cleanTitle = (meta.projectTitle || "FLOWCAD PCB DESIGN").toUpperCase().slice(0, 30);
+  ctx.globalAlpha = 0.96;
+  ctx.font = `700 ${Math.round(Math.min(1.55, bwMm * 0.032) * pxPerMm)}px 'Inter', ui-sans-serif, sans-serif`;
+  ctx.fillText(cleanTitle, cx, canvas.height * 0.42);
+
+  // Manufacturing specification grid box
+  const boxW = canvas.width * 0.72;
+  const boxH = canvas.height * 0.27;
+  const bx = cx - boxW / 2;
+  const by = canvas.height * 0.51;
+  ctx.globalAlpha = 0.62;
+  ctx.lineWidth = Math.max(1.5, 0.1 * pxPerMm);
+  ctx.strokeRect(bx, by, boxW, boxH);
+  // 2×2 dividers
+  ctx.beginPath();
+  ctx.moveTo(bx, by + boxH / 2);
+  ctx.lineTo(bx + boxW, by + boxH / 2);
+  ctx.moveTo(cx, by);
+  ctx.lineTo(cx, by + boxH);
+  ctx.stroke();
+
+  const today = new Date().toISOString().slice(0, 10);
+  const cells = [
+    {
+      x: bx + boxW * 0.25,
+      y: by + boxH * 0.25,
+      k: "DIMENSIONS · LAYERS",
+      v: `${bwMm.toFixed(1)}×${bhMm.toFixed(1)}mm · ${layers}L`,
+    },
+    {
+      x: bx + boxW * 0.75,
+      y: by + boxH * 0.25,
+      k: "SUBSTRATE · FINISH",
+      v: `FR-4 ${thicknessMm.toFixed(1)}mm · ENIG`,
+    },
+    {
+      x: bx + boxW * 0.25,
+      y: by + boxH * 0.75,
+      k: "BOM · CONNECTIVITY",
+      v: `${parts.length} PARTS · ${meta.netCount} NETS`,
+    },
+    {
+      x: bx + boxW * 0.75,
+      y: by + boxH * 0.75,
+      k: "VERIFICATION · REV",
+      v: `${meta.status} ${meta.confidence > 0 ? `${meta.confidence}%` : ""} · R1.0`,
+    },
+  ];
+  for (const cell of cells) {
+    ctx.globalAlpha = 0.56;
+    ctx.font = `600 ${Math.round(0.48 * pxPerMm)}px 'JetBrains Mono', ui-monospace, monospace`;
+    ctx.fillText(cell.k, cell.x, cell.y - boxH * 0.11);
+    ctx.globalAlpha = 0.94;
+    ctx.font = `700 ${Math.round(0.66 * pxPerMm)}px 'JetBrains Mono', ui-monospace, monospace`;
+    ctx.fillText(cell.v, cell.x, cell.y + boxH * 0.1);
+  }
+
+  // Mini PCB trace barcode & date stamp at bottom
+  const barW = boxW * 0.42;
+  const barX = cx - barW / 2;
+  const barY = canvas.height * 0.84;
+  ctx.globalAlpha = 0.72;
+  const bars = 28;
+  for (let i = 0; i < bars; i++) {
+    const w = ((i * 7 + cleanTitle.length * 3) % 3 === 0 ? 2.1 : 1.0) * (barW / (bars * 1.9));
+    ctx.fillRect(barX + (i / bars) * barW, barY, w, 1.3 * pxPerMm);
+  }
+  ctx.globalAlpha = 0.7;
+  ctx.font = `600 ${Math.round(0.55 * pxPerMm)}px 'JetBrains Mono', ui-monospace, monospace`;
+  ctx.fillText(`FLOWCAD.AI · 1 OZ CU · ${today}`, cx, canvas.height * 0.915);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -248,22 +603,46 @@ function buildDimensionOverlay(
 
   // Width
   const zDim = halfH + offset;
-  addLine([new THREE.Vector3(-halfW, yBase, halfH + 0.5), new THREE.Vector3(-halfW, yBase, zDim + tick)]);
-  addLine([new THREE.Vector3(halfW, yBase, halfH + 0.5), new THREE.Vector3(halfW, yBase, zDim + tick)]);
+  addLine([
+    new THREE.Vector3(-halfW, yBase, halfH + 0.5),
+    new THREE.Vector3(-halfW, yBase, zDim + tick),
+  ]);
+  addLine([
+    new THREE.Vector3(halfW, yBase, halfH + 0.5),
+    new THREE.Vector3(halfW, yBase, zDim + tick),
+  ]);
   addLine([new THREE.Vector3(-halfW, yBase, zDim), new THREE.Vector3(halfW, yBase, zDim)]);
-  addLine([new THREE.Vector3(-halfW - tick * 0.5, yBase, zDim + tick * 0.5), new THREE.Vector3(-halfW + tick * 0.5, yBase, zDim - tick * 0.5)]);
-  addLine([new THREE.Vector3(halfW - tick * 0.5, yBase, zDim + tick * 0.5), new THREE.Vector3(halfW + tick * 0.5, yBase, zDim - tick * 0.5)]);
+  addLine([
+    new THREE.Vector3(-halfW - tick * 0.5, yBase, zDim + tick * 0.5),
+    new THREE.Vector3(-halfW + tick * 0.5, yBase, zDim - tick * 0.5),
+  ]);
+  addLine([
+    new THREE.Vector3(halfW - tick * 0.5, yBase, zDim + tick * 0.5),
+    new THREE.Vector3(halfW + tick * 0.5, yBase, zDim - tick * 0.5),
+  ]);
   const wLabel = makeDimensionLabel(`${bwMm.toFixed(1)}mm`, isDark, labelH);
   wLabel.position.set(0, yBase + 0.3, zDim);
   g.add(wLabel);
 
   // Length
   const xDim = halfW + offset;
-  addLine([new THREE.Vector3(halfW + 0.5, yBase, -halfH), new THREE.Vector3(xDim + tick, yBase, -halfH)]);
-  addLine([new THREE.Vector3(halfW + 0.5, yBase, halfH), new THREE.Vector3(xDim + tick, yBase, halfH)]);
+  addLine([
+    new THREE.Vector3(halfW + 0.5, yBase, -halfH),
+    new THREE.Vector3(xDim + tick, yBase, -halfH),
+  ]);
+  addLine([
+    new THREE.Vector3(halfW + 0.5, yBase, halfH),
+    new THREE.Vector3(xDim + tick, yBase, halfH),
+  ]);
   addLine([new THREE.Vector3(xDim, yBase, -halfH), new THREE.Vector3(xDim, yBase, halfH)]);
-  addLine([new THREE.Vector3(xDim - tick * 0.5, yBase, -halfH + tick * 0.5), new THREE.Vector3(xDim + tick * 0.5, yBase, -halfH - tick * 0.5)]);
-  addLine([new THREE.Vector3(xDim - tick * 0.5, yBase, halfH + tick * 0.5), new THREE.Vector3(xDim + tick * 0.5, yBase, halfH - tick * 0.5)]);
+  addLine([
+    new THREE.Vector3(xDim - tick * 0.5, yBase, -halfH + tick * 0.5),
+    new THREE.Vector3(xDim + tick * 0.5, yBase, -halfH - tick * 0.5),
+  ]);
+  addLine([
+    new THREE.Vector3(xDim - tick * 0.5, yBase, halfH + tick * 0.5),
+    new THREE.Vector3(xDim + tick * 0.5, yBase, halfH - tick * 0.5),
+  ]);
   const hLabel = makeDimensionLabel(`${bhMm.toFixed(1)}mm`, isDark, labelH);
   hLabel.position.set(xDim, yBase + 0.3, 0);
   g.add(hLabel);
@@ -271,9 +650,18 @@ function buildDimensionOverlay(
   // Thickness
   const tX = -halfW - 2.4;
   const tZ = halfH;
-  addLine([new THREE.Vector3(-halfW - 0.4, -thicknessMm / 2, tZ), new THREE.Vector3(tX - 0.5, -thicknessMm / 2, tZ)]);
-  addLine([new THREE.Vector3(-halfW - 0.4, thicknessMm / 2, tZ), new THREE.Vector3(tX - 0.5, thicknessMm / 2, tZ)]);
-  addLine([new THREE.Vector3(tX, -thicknessMm / 2 - 1.0, tZ), new THREE.Vector3(tX, thicknessMm / 2 + 1.0, tZ)]);
+  addLine([
+    new THREE.Vector3(-halfW - 0.4, -thicknessMm / 2, tZ),
+    new THREE.Vector3(tX - 0.5, -thicknessMm / 2, tZ),
+  ]);
+  addLine([
+    new THREE.Vector3(-halfW - 0.4, thicknessMm / 2, tZ),
+    new THREE.Vector3(tX - 0.5, thicknessMm / 2, tZ),
+  ]);
+  addLine([
+    new THREE.Vector3(tX, -thicknessMm / 2 - 1.0, tZ),
+    new THREE.Vector3(tX, thicknessMm / 2 + 1.0, tZ),
+  ]);
   const tLabel = makeDimensionLabel(`${thicknessMm.toFixed(1)}mm`, isDark, labelH * 0.85);
   tLabel.position.set(tX - 3.6, thicknessMm / 2 + 1.0, tZ);
   g.add(tLabel);
@@ -302,6 +690,7 @@ interface SubstrateResult {
     silkscreen: THREE.Object3D[];
   };
   silkPlane: THREE.Mesh;
+  bottomSilkPlane: THREE.Mesh;
 }
 
 function buildProceduralPcbSubstrate(
@@ -310,6 +699,7 @@ function buildProceduralPcbSubstrate(
   parts: Part[],
   mats: PcbMaterialLibrary,
   maskKey: SolderMaskColor,
+  silkMeta: SilkscreenBoardMeta,
 ): SubstrateResult {
   const boardGroup = new THREE.Group();
   boardGroup.name = "procedural_pcb_board";
@@ -505,7 +895,7 @@ function buildProceduralPcbSubstrate(
     layerGroups.fr4Core.push(wall);
   }
 
-  // 7. High-DPI Silkscreen overlay
+  // 7. High-DPI Top Silkscreen overlay (all names, pin-1, keepouts, FlowCAD mark, legend)
   const silkTex = buildSilkscreenTexture(
     bwMm,
     bhMm,
@@ -514,6 +904,7 @@ function buildProceduralPcbSubstrate(
     layout?.layers ?? 2,
     palette.silkColor,
     thicknessMm,
+    silkMeta,
   );
   const silkMat = new THREE.MeshBasicMaterial({
     map: silkTex,
@@ -530,7 +921,42 @@ function buildProceduralPcbSubstrate(
   boardGroup.add(silkPlane);
   layerGroups.silkscreen.push(silkPlane);
 
-  return { group: boardGroup, cornerRadiusMm, holes, thicknessMm, layerGroups, silkPlane };
+  // 8. Factory Bottom Silkscreen overlay (FlowCAD watermark + PCB specs nameplate)
+  const botSilkTex = buildBottomSilkscreenTexture(
+    bwMm,
+    bhMm,
+    cornerRadiusMm,
+    parts,
+    layout?.layers ?? 2,
+    palette.silkColor,
+    thicknessMm,
+    silkMeta,
+  );
+  const botSilkMat = new THREE.MeshBasicMaterial({
+    map: botSilkTex,
+    transparent: true,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+  });
+  const bottomSilkPlane = new THREE.Mesh(new THREE.PlaneGeometry(bw, bh), botSilkMat);
+  bottomSilkPlane.name = "pcb_bottom_silkscreen_overlay";
+  bottomSilkPlane.rotation.x = Math.PI / 2;
+  bottomSilkPlane.position.set(bw / 2, -0.00009, bh / 2);
+  bottomSilkPlane.userData["baseY"] = bottomSilkPlane.position.y;
+  bottomSilkPlane.userData["isBottom"] = true;
+  boardGroup.add(bottomSilkPlane);
+  layerGroups.silkscreen.push(bottomSilkPlane);
+
+  return {
+    group: boardGroup,
+    cornerRadiusMm,
+    holes,
+    thicknessMm,
+    layerGroups,
+    silkPlane,
+    bottomSilkPlane,
+  };
 }
 
 /* ------------------------------------------------------------------ */
@@ -549,7 +975,8 @@ function LoadingOverlay({ message }: { message: string }) {
           {message}
         </span>
         <span className="max-w-sm font-mono text-[11px] text-muted-foreground">
-          Building studio PBR environment, woven FR-4 stackup, copper traces, and footprint-aware 3D models…
+          Building studio PBR environment, woven FR-4 stackup, copper traces, and footprint-aware 3D
+          models…
         </span>
       </div>
     </div>
@@ -616,6 +1043,24 @@ export function ThreeDView() {
   const benchShadowRef = useRef<THREE.Mesh | null>(null);
   const layerGroupsRef = useRef<SubstrateResult["layerGroups"] | null>(null);
   const silkPlaneRef = useRef<THREE.Mesh | null>(null);
+  const bottomSilkPlaneRef = useRef<THREE.Mesh | null>(null);
+  const silkMetaRef = useRef<SilkscreenBoardMeta>({
+    projectTitle: "FlowCAD PCB",
+    netCount: 0,
+    confidence: 0,
+    status: "PASS",
+  });
+  silkMetaRef.current = {
+    projectTitle: d.meta.title || "FlowCAD PCB",
+    netCount: Object.keys(d.layout?.net_index ?? {}).length || d.nets.length,
+    confidence: d.confidence || 0,
+    status: d.checks.some((c) => c.status === "FAIL")
+      ? "FAIL"
+      : d.checks.some((c) => c.status === "WARNING")
+        ? "WARN"
+        : "PASS",
+    keepouts: d.layout?.keepouts ?? [],
+  };
   const componentMapRef = useRef<Map<string, THREE.Group>>(new Map());
   const specsMapRef = useRef<Map<string, ComponentModelSpec>>(new Map());
   const selectHaloRef = useRef<THREE.BoxHelper | null>(null);
@@ -666,6 +1111,7 @@ export function ThreeDView() {
   const [approxCount, setApproxCount] = useState(0);
   const [stepLoadedCount, setStepLoadedCount] = useState(0);
   const stepTokenRef = useRef(0);
+  const glbTokenRef = useRef(0);
   const [hoveredRef, setHoveredRef] = useState<string | null>(null);
   const [selectedSpec, setSelectedSpec] = useState<ComponentModelSpec | null>(null);
   const [customModelNotice, setCustomModelNotice] = useState<string | null>(null);
@@ -740,7 +1186,7 @@ export function ThreeDView() {
         }
       });
 
-      // Regenerate silkscreen texture when switching to/from white mask so ink stays crisp
+      // Regenerate top + bottom silkscreen textures when switching to/from white mask so ink stays crisp
       const dims = boardDimsRef.current;
       if (silkPlaneRef.current && dims) {
         const oldMat = silkPlaneRef.current.material as THREE.MeshBasicMaterial;
@@ -753,9 +1199,26 @@ export function ThreeDView() {
           dims.layers,
           palette.silkColor,
           dims.thickness,
+          silkMetaRef.current,
         );
         oldMat.needsUpdate = true;
         oldMap?.dispose();
+      }
+      if (bottomSilkPlaneRef.current && dims) {
+        const oldBotMat = bottomSilkPlaneRef.current.material as THREE.MeshBasicMaterial;
+        const oldBotMap = oldBotMat.map;
+        oldBotMat.map = buildBottomSilkscreenTexture(
+          dims.w,
+          dims.h,
+          dims.cornerRadius,
+          d.parts,
+          dims.layers,
+          palette.silkColor,
+          dims.thickness,
+          silkMetaRef.current,
+        );
+        oldBotMat.needsUpdate = true;
+        oldBotMap?.dispose();
       }
     },
     [d.parts],
@@ -775,7 +1238,14 @@ export function ThreeDView() {
       shift(lg.soldermaskTop, f * 0.0045);
       shift(lg.copperTop, f * 0.0075);
       shift(lg.padsTop, f * 0.0095);
-      shift(lg.silkscreen, f * 0.0115);
+      shift(
+        lg.silkscreen.filter((o) => !o.userData["isBottom"]),
+        f * 0.0115,
+      );
+      shift(
+        lg.silkscreen.filter((o) => Boolean(o.userData["isBottom"])),
+        -f * 0.0115,
+      );
       shift(lg.soldermaskBot, -f * 0.0045);
       shift(lg.copperBot, -f * 0.0075);
       shift(lg.padsBot, -f * 0.0095);
@@ -835,9 +1305,7 @@ export function ThreeDView() {
     }
 
     const hovGrp =
-      hoveredRef && hoveredRef !== d.selected
-        ? componentMapRef.current.get(hoveredRef)
-        : undefined;
+      hoveredRef && hoveredRef !== d.selected ? componentMapRef.current.get(hoveredRef) : undefined;
     if (hovGrp) {
       const halo = new THREE.BoxHelper(hovGrp, 0x38bdf8);
       halo.renderOrder = 989;
@@ -1099,11 +1567,25 @@ export function ThreeDView() {
       layerGroupsRef.current = null;
       silkPlaneRef.current = null;
 
+      const myGlbToken = ++glbTokenRef.current;
+      stepTokenRef.current++; // cancel any in-flight STEP swaps from the previous board
+
       const loader = new GLTFLoader();
       loader.load(
         url,
         (gltf) => {
-          if (!sceneRef.current || !matsRef.current) return;
+          // Discard stale async load callbacks (prevents TWO overlapping PCBs/components in the scene!)
+          if (glbTokenRef.current !== myGlbToken || !sceneRef.current || !matsRef.current) return;
+          if (modelRef.current) {
+            sceneRef.current.remove(modelRef.current);
+            modelRef.current = null;
+          }
+          if (dimOverlayRef.current) {
+            sceneRef.current.remove(dimOverlayRef.current);
+            dimOverlayRef.current = null;
+          }
+          componentMapRef.current.clear();
+          specsMapRef.current.clear();
           const model = gltf.scene;
           model.scale.set(1000, 1000, 1000);
           model.updateMatrixWorld(true);
@@ -1113,14 +1595,25 @@ export function ThreeDView() {
           model.traverse((child) => {
             if (child instanceof THREE.Mesh) {
               const nm = (child.name || "").toLowerCase();
-              if (nm.includes("pcb") || nm.includes("board") || nm.includes("substrate") || nm.includes("soldermask")) {
+              if (
+                nm.includes("pcb") ||
+                nm.includes("board") ||
+                nm.includes("substrate") ||
+                nm.includes("soldermask")
+              ) {
                 hasGlbBoard = true;
               }
             }
-            const hasMesh = child instanceof THREE.Mesh || child.children.some((c) => c instanceof THREE.Mesh);
+            const hasMesh =
+              child instanceof THREE.Mesh || child.children.some((c) => c instanceof THREE.Mesh);
             if (child.name && hasMesh) {
               const clean = child.name.trim().toUpperCase();
-              if (!clean.startsWith("=>") && !clean.includes("BOARD_") && !clean.includes("SCENE") && !clean.includes("ROOT")) {
+              if (
+                !clean.startsWith("=>") &&
+                !clean.includes("BOARD_") &&
+                !clean.includes("SCENE") &&
+                !clean.includes("ROOT")
+              ) {
                 glbRefs.add(clean);
               }
             }
@@ -1128,10 +1621,18 @@ export function ThreeDView() {
 
           let procMeta: { cornerRadiusMm: number; thicknessMm: number } | null = null;
           if (!hasGlbBoard) {
-            const built = buildProceduralPcbSubstrate(d.layout, d.board, d.parts, mats, solderMaskRef.current);
+            const built = buildProceduralPcbSubstrate(
+              d.layout,
+              d.board,
+              d.parts,
+              mats,
+              solderMaskRef.current,
+              silkMetaRef.current,
+            );
             model.add(built.group);
             layerGroupsRef.current = built.layerGroups;
             silkPlaneRef.current = built.silkPlane;
+            bottomSilkPlaneRef.current = built.bottomSilkPlane;
             procMeta = {
               cornerRadiusMm: built.cornerRadiusMm,
               thicknessMm: built.thicknessMm,
@@ -1163,7 +1664,15 @@ export function ThreeDView() {
             const refUp = comp.ref.toUpperCase();
             const part = partsByRef.get(refUp);
             const fromGlb = glbRefs.has(refUp);
-            const spec = resolveComponentSpec(comp, part, fromGlb ? "glb_scene" : "parametric_ipc");
+            const isRot90Comp = Math.abs(Math.round((comp.rotation || 0) / 90)) % 2 === 1;
+            const unrotComp: PlacedComponent = isRot90Comp
+              ? { ...comp, w_mm: comp.h_mm, h_mm: comp.w_mm }
+              : comp;
+            const spec = resolveComponentSpec(
+              unrotComp,
+              part,
+              fromGlb ? "glb_scene" : "parametric_ipc",
+            );
             specsMapRef.current.set(comp.ref, spec);
 
             if (!fromGlb) {
@@ -1197,7 +1706,12 @@ export function ThreeDView() {
               child.castShadow = true;
               child.receiveShadow = true;
               const nm = (child.name || "").toLowerCase();
-              if (nm.includes("pcb") || nm.includes("board") || nm.includes("substrate") || nm.includes("soldermask")) {
+              if (
+                nm.includes("pcb") ||
+                nm.includes("board") ||
+                nm.includes("substrate") ||
+                nm.includes("soldermask")
+              ) {
                 boardBox.expandByObject(child);
                 foundBoard = true;
               }
@@ -1213,7 +1727,8 @@ export function ThreeDView() {
 
           const trueW = d.layout?.board_w_mm || boardSize.x || d.board.w || 60;
           const trueH = d.layout?.board_h_mm || boardSize.z || d.board.h || 45;
-          const trueThk = procMeta?.thicknessMm ?? (boardSize.y > 0.4 && boardSize.y < 3.5 ? boardSize.y : 1.0);
+          const trueThk =
+            procMeta?.thicknessMm ?? (boardSize.y > 0.4 && boardSize.y < 3.5 ? boardSize.y : 1.0);
           const maxDim = Math.max(trueW, trueH, 20);
 
           if (benchShadowRef.current) {
@@ -1260,39 +1775,59 @@ export function ThreeDView() {
                     url?: string;
                     library?: string;
                     model?: string;
+                    is_exact?: boolean;
                   };
                   if (!meta.found || !meta.url) continue;
                   const stepGroup = await loadStepModel(`${API_BASE}${meta.url}`, comp.ref);
-                  if (!stepGroup || stepTokenRef.current !== myStepToken || modelRef.current !== model) {
+                  if (
+                    !stepGroup ||
+                    stepTokenRef.current !== myStepToken ||
+                    modelRef.current !== model
+                  ) {
                     continue;
                   }
                   const oldGrp = componentMapRef.current.get(comp.ref);
                   if (!oldGrp) continue;
 
-                  // Preserve exact 2D->3D placement, layer, rotation & exploded baseY
-                  // Fit every STEP model sleekly inside its exact courtyard with generous PCB margin
-                  // so real copper traces, pads, and silkscreen stay clearly visible around every part.
+                  // Un-swap courtyard bounds when component is rotated 90°/270° so the
+                  // unrotated STEP model fits its true local footprint axes (never squashed!).
+                  const isRot90 = Math.abs(Math.round((comp.rotation || 0) / 90)) % 2 === 1;
+                  const bboxWM = Math.max(0.0014, (comp.w_mm || 2.2) / 1000);
+                  const bboxLM = Math.max(0.0012, (comp.h_mm || 1.6) / 1000);
+                  const localTargetWM = isRot90 ? bboxLM : bboxWM;
+                  const localTargetLM = isRot90 ? bboxWM : bboxLM;
+
                   const sBox = new THREE.Box3().setFromObject(stepGroup);
                   if (!sBox.isEmpty()) {
                     const sSize = new THREE.Vector3();
                     sBox.getSize(sSize);
-                    const targetWM = Math.max(0.0014, (comp.w_mm || 2.2) / 1000);
-                    const targetLM = Math.max(0.0012, (comp.h_mm || 1.6) / 1000);
+                    const isExact = Boolean(meta.is_exact);
+                    // Exact official KiCad models render at authentic 1:1 mm scale!
+                    // Only gently clamp substitute models or runaway vertical heights.
+                    const footprintAllowance = isExact ? 1.18 : 0.96;
                     const maxFootprintScale = Math.min(
                       1.0,
-                      (targetWM * 0.86) / Math.max(sSize.x, 1e-6),
-                      (targetLM * 0.86) / Math.max(sSize.z, 1e-6),
+                      (localTargetWM * footprintAllowance) / Math.max(sSize.x, 1e-6),
+                      (localTargetLM * footprintAllowance) / Math.max(sSize.z, 1e-6),
                     );
-                    const maxAllowedHeightM = (maxDim < 40 ? 3.2 : maxDim < 65 ? 4.8 : 6.5) / 1000;
-                    const maxHeightScale = Math.min(1.0, maxAllowedHeightM / Math.max(sSize.y, 1e-6));
-                    const fitScale = Math.min(maxFootprintScale, maxHeightScale);
+                    const maxAboveBoardM = (maxDim < 40 ? 4.2 : maxDim < 65 ? 6.5 : 8.5) / 1000;
+                    const aboveBoardM = Math.max(0.0002, sBox.max.y);
+                    const maxHeightScale = Math.min(1.0, maxAboveBoardM / aboveBoardM);
+                    const fitScale = isExact
+                      ? Math.min(1.0, maxHeightScale)
+                      : Math.min(maxFootprintScale, maxHeightScale);
+
                     if (fitScale < 0.999) {
                       stepGroup.scale.setScalar(fitScale);
                       stepGroup.updateMatrixWorld(true);
+                    }
+                    // For SMD parts (non-THT datum), guarantee exact flush Y=0 pad contact
+                    if (!stepGroup.userData["isThtDatum"]) {
                       const reBox = new THREE.Box3().setFromObject(stepGroup);
                       if (!reBox.isEmpty() && Math.abs(reBox.min.y) > 1e-6) {
+                        const invScale = 1 / Math.max(fitScale, 1e-6);
                         stepGroup.children.forEach((ch) => {
-                          ch.position.y -= reBox.min.y / fitScale;
+                          ch.position.y -= reBox.min.y * invScale;
                         });
                       }
                     }
@@ -1355,13 +1890,19 @@ export function ThreeDView() {
           setLoadState("ready");
         },
         (progress) => {
+          if (glbTokenRef.current !== myGlbToken) return;
           if (progress.total > 0) {
-            setLoadMessage(`Loading 3D PCB · ${Math.round((progress.loaded / progress.total) * 100)}%`);
+            setLoadMessage(
+              `Loading 3D PCB · ${Math.round((progress.loaded / progress.total) * 100)}%`,
+            );
           }
         },
         () => {
+          if (glbTokenRef.current !== myGlbToken) return;
           setLoadState("error");
-          setLoadError("Could not load 3D PCB model. The GLB file may still be generating or unreachable.");
+          setLoadError(
+            "Could not load 3D PCB model. The GLB file may still be generating or unreachable.",
+          );
         },
       );
     },
@@ -1372,6 +1913,8 @@ export function ThreeDView() {
     if (d.glbUrl) {
       loadGlbModel(d.glbUrl);
     } else if (d.gen.active) {
+      glbTokenRef.current++;
+      stepTokenRef.current++;
       if (modelRef.current && sceneRef.current) {
         sceneRef.current.remove(modelRef.current);
         modelRef.current = null;
@@ -1379,6 +1922,8 @@ export function ThreeDView() {
       setLoadState("loading");
       setLoadMessage("Generating 3D PCB Assembly");
     } else {
+      glbTokenRef.current++;
+      stepTokenRef.current++;
       if (modelRef.current && sceneRef.current) {
         sceneRef.current.remove(modelRef.current);
         modelRef.current = null;
@@ -1438,7 +1983,8 @@ export function ThreeDView() {
         const size = new THREE.Vector3();
         box.getSize(size);
         const maxAxis = Math.max(size.x, size.z, 1e-6);
-        const targetSpan = Math.max(selectedSpec.dimensionsMm.w, selectedSpec.dimensionsMm.l) / 1000;
+        const targetSpan =
+          Math.max(selectedSpec.dimensionsMm.w, selectedSpec.dimensionsMm.l) / 1000;
         const scale = targetSpan / maxAxis;
         imported.scale.setScalar(scale);
         imported.updateMatrixWorld(true);
@@ -1642,7 +2188,9 @@ export function ThreeDView() {
               onClick={() => setShowLayersPanel((s) => !s)}
               className={cn(
                 "inline-flex items-center gap-1 rounded-lg px-1.5 py-0.5 font-mono text-[10.5px] font-medium transition-colors",
-                showLayersPanel ? "bg-teal/15 text-teal" : "text-muted-foreground hover:text-foreground",
+                showLayersPanel
+                  ? "bg-teal/15 text-teal"
+                  : "text-muted-foreground hover:text-foreground",
               )}
               title="Layer visibility & exploded stackup"
             >
@@ -1760,7 +2308,9 @@ export function ThreeDView() {
             <span
               className={cn(
                 "font-mono text-[9.5px] font-semibold uppercase tracking-wider",
-                selectedSpec.isApproximation ? "text-amber-600 dark:text-amber-400" : "text-emerald-600 dark:text-emerald-400",
+                selectedSpec.isApproximation
+                  ? "text-amber-600 dark:text-amber-400"
+                  : "text-emerald-600 dark:text-emerald-400",
               )}
             >
               {selectedSpec.modelSource === "kicad_step"
@@ -1783,7 +2333,9 @@ export function ThreeDView() {
             Attach Custom STEP / GLB Model
           </button>
           {customModelNotice && (
-            <p className="mt-1.5 font-mono text-[9.5px] text-muted-foreground">{customModelNotice}</p>
+            <p className="mt-1.5 font-mono text-[9.5px] text-muted-foreground">
+              {customModelNotice}
+            </p>
           )}
         </div>
       )}

@@ -561,14 +561,24 @@ def _compute_layout(
     project_id: str,
 ) -> LayoutOutput:
     """
-    Compute a realistic, prompt-adaptive, zone-based PCB layout:
-      • Auto-sized board matching actual components (no wasted blank board!)
-      • Edge-snapped USB-C / DC / Screw terminals / JST / GPIO headers
-      • RF module anchored at edge with antenna keepout
-      • Core MCU centered with tight decoupling passives around it
-      • Power island grouping regulators, MOSFETs, inductors & bulk caps
-      • Zero component-component or component-hole overlaps
+    Compute a realistic, IPC/DFM zone-based + net-gravity PCB layout:
+      • Auto-sized board matching actual components (~28–42% packing ratio)
+      • Main Brain (ESP32 / MCU / NE555) centered; RF antenna facing TOP with keepout
+      • USB-C / DC Barrel Jack flush on LEFT edge facing OUTWARD with cable overhang
+      • Power conditioning island (LDO / Buck / Bulk cap) beside power input
+      • Relays / Drivers / Screw terminals on RIGHT/BOTTOM high-current edges
+      • Sensors along cool outer edge; buttons & LEDs along front accessible edge
+      • Decoupling caps & resistors pulled by real net-gravity to their connected silicon
+      • Zero component-component, component-hole, or antenna-keepout overlaps
+      • Rotation-aware exact pad coordinates synced identically with 3D Three.js
     """
+    from services.placement_engine import (
+        compute_optimal_board_size,
+        generate_pads_for_component,
+        physical_size_mm,
+        run_auto_placement,
+    )
+
     comps: list[dict] = []
     if components_data and "components" in components_data:
         comps = list(components_data["components"])
@@ -579,246 +589,84 @@ def _compute_layout(
     if netlist_data and "nets" in netlist_data:
         nets_raw = list(netlist_data["nets"])
 
-    # Sort deterministically by ref so placement is reproducible & stable
     comps.sort(key=lambda c: str(c.get("ref", "")))
 
-    # ── 1. Exact board dimensions fit to this prompt's components ──────────
-    w, h = _compute_tight_board_size(comps, w, h)
+    # ── 1. Optimal compact board outline + proportional mounting holes ────
+    w, h = compute_optimal_board_size(comps, _pkg_geo, w, h)
     mounting_holes = _corner_mounting_holes(w, h)
-    edge_margin = 1.6
 
-    # ── 2. Group parts into real hardware zones ───────────────────────────
-    buckets: dict[str, list[dict]] = {
-        "rf_mcu": [],
-        "main_mcu": [],
-        "power_in": [],
-        "terminal_io": [],
-        "pin_header": [],
-        "edge_conn": [],
-        "power_stage": [],
-        "sensor_btn": [],
-        "passive": [],
-    }
-    for c in comps:
-        buckets[_classify_part(c)].append(c)
+    # ── 2. Run deterministic zone + net-gravity auto-placement ────────────
+    placed_dicts, keepout_tuples = run_auto_placement(
+        comps=comps,
+        nets_raw=nets_raw,
+        board_w=w,
+        board_h=h,
+        mounting_holes=mounting_holes,
+        pkg_geo_fn=_pkg_geo,
+    )
 
     placement: list[PlacedComponent] = []
     ref_to_comp: dict[str, PlacedComponent] = {}
-
-    def part_size(c: dict) -> tuple[float, float]:
-        pkg = c.get("package", c.get("footprint", "0603"))
-        cw, ch, *_ = _pkg_geo(pkg, str(c.get("footprint", "")), str(c.get("name", "")))
-        cat = _classify_part(c)
-        if cat == "passive":
-            cw = min(cw, 2.8)
-            ch = min(ch, 1.8)
-        elif cat == "power_stage" and "ECAP" in str(c.get("name", "")).upper():
-            cw = max(cw, 6.2)
-            ch = max(ch, 6.2)
-        return min(cw, max(4.0, w - 6.0)), min(ch, max(4.0, h - 6.0))
-
-    def try_place(c: dict, tx: float, ty: float, cw: float, ch: float, rot: float = 0.0) -> PlacedComponent:
-        ref = c.get("ref", c.get("node_id", "U?"))
-        pkg = c.get("package", c.get("footprint", "0603"))
-        # Clamp inside board edge
-        tx = min(max(tx, edge_margin), max(edge_margin, w - cw - edge_margin))
-        ty = min(max(ty, edge_margin), max(edge_margin, h - ch - edge_margin))
-
-        chosen = (tx, ty)
-        if _overlaps(tx, ty, cw, ch, placement) or _overlaps_hole(tx, ty, cw, ch, mounting_holes):
-            # Spiral / grid search for closest clean non-overlapping slot
-            best = None
-            best_dist = 1e9
-            step = 1.4
-            y = edge_margin + 0.4
-            while y + ch <= h - edge_margin:
-                x = edge_margin + 0.4
-                while x + cw <= w - edge_margin:
-                    if not _overlaps(x, y, cw, ch, placement, 0.9) and not _overlaps_hole(x, y, cw, ch, mounting_holes, 0.9):
-                        d = (x - tx) ** 2 + (y - ty) ** 2
-                        if d < best_dist:
-                            best_dist = d
-                            best = (x, y)
-                    x += step
-                y += step
-            if best:
-                chosen = best
-
+    ref_to_dict: dict[str, dict] = {}
+    for pd in placed_dicts:
         pc = PlacedComponent(
-            ref=ref,
-            name=c.get("name", ref),
-            footprint=c.get("footprint", pkg),
-            x_mm=round(chosen[0], 2),
-            y_mm=round(chosen[1], 2),
-            w_mm=round(cw, 2),
-            h_mm=round(ch, 2),
-            rotation=rot,
+            ref=pd["ref"],
+            name=pd["name"],
+            footprint=pd["footprint"],
+            x_mm=pd["x_mm"],
+            y_mm=pd["y_mm"],
+            w_mm=pd["w_mm"],
+            h_mm=pd["h_mm"],
+            layer=pd["layer"],
+            rotation=pd["rotation"],
         )
         placement.append(pc)
-        ref_to_comp[ref] = pc
-        return pc
-
-    # Zone A: Top edge — GPIO / Pin headers
-    hx = edge_margin + 5.5
-    for c in buckets["pin_header"]:
-        cw, ch = part_size(c)
-        try_place(c, hx, edge_margin, cw, ch)
-        hx += cw + 1.8
-
-    # Zone B: Right edge — RF module (antenna flush right) + USB-C / DC Barrel
-    ry = edge_margin + 4.5
-    for c in buckets["power_in"]:
-        cw, ch = part_size(c)
-        try_place(c, w - cw - edge_margin, ry, cw, ch)
-        ry += ch + 2.2
-    for c in buckets["rf_mcu"]:
-        cw, ch = part_size(c)
-        try_place(c, w - cw - edge_margin, max(ry, (h - ch) / 2), cw, ch)
-        ry += ch + 2.5
-
-    # Zone C: Bottom/front edge — Screw terminals & JST connectors evenly spaced
-    front_items = buckets["terminal_io"] + buckets["edge_conn"]
-    if front_items:
-        total_fw = sum(part_size(c)[0] for c in front_items)
-        gap = max(2.0, (w - 10.0 - total_fw) / max(1, len(front_items) + 1))
-        fx = 5.0 + gap
-        for c in front_items:
-            cw, ch = part_size(c)
-            try_place(c, fx, h - ch - edge_margin, cw, ch)
-            fx += cw + gap
-
-    # Zone D: Center core — Primary MCU / IC
-    cx_cursor = w * 0.42
-    cy_cursor = h * 0.42
-    for i, c in enumerate(buckets["main_mcu"]):
-        cw, ch = part_size(c)
-        ox = (i - (len(buckets["main_mcu"]) - 1) / 2) * (cw + 4.5)
-        try_place(c, cx_cursor - cw / 2 + ox, cy_cursor - ch / 2, cw, ch)
-
-    # Zone E: Left / top-center — Power stage (regulators, MOSFETs, inductors, bulk caps)
-    px, py = edge_margin + 5.0, edge_margin + 3.5
-    for c in buckets["power_stage"]:
-        cw, ch = part_size(c)
-        try_place(c, px, py, cw, ch)
-        px += cw + 2.0
-        if px + cw > w * 0.65:
-            px = edge_margin + 5.0
-            py += ch + 2.2
-
-    # Zone F: Sensor / Buttons / Trimpot near convenient front/right edge
-    sx, sy = w * 0.58, h * 0.25
-    for c in buckets["sensor_btn"]:
-        cw, ch = part_size(c)
-        try_place(c, sx, sy, cw, ch)
-        sy += ch + 2.0
-
-    # Zone G: Passives — packed neatly into tight decoupling rows adjacent to core ICs
-    anchor_x = w * 0.36
-    anchor_y = h * 0.52
-    if ref_to_comp:
-        first_ic = next((ref_to_comp[c.get("ref", "")] for c in (buckets["main_mcu"] + buckets["rf_mcu"]) if c.get("ref", "") in ref_to_comp), None)
-        if first_ic:
-            anchor_x = max(edge_margin + 4.0, first_ic.x_mm - 5.0)
-            anchor_y = max(edge_margin + 4.0, first_ic.y_mm + first_ic.h_mm + 1.4)
-
-    p_col, p_row = 0, 0
-    for c in buckets["passive"]:
-        cw, ch = part_size(c)
-        tx = anchor_x + p_col * (cw + 1.2)
-        ty = anchor_y + p_row * (ch + 1.2)
-        try_place(c, tx, ty, cw, ch)
-        p_col += 1
-        if p_col >= 5:
-            p_col = 0
-            p_row += 1
+        ref_to_comp[pc.ref] = pc
+        ref_to_dict[pc.ref] = pd
 
     # ── 3. Net index ──────────────────────────────────────────────────────
     net_index: dict[str, list[str]] = {}
     for nr in nets_raw:
         net_name = nr.get("net", nr.get("name", ""))
         from_ref = nr.get("from_ref", nr.get("from", ""))
-        to_ref   = nr.get("to_ref",   nr.get("to",   ""))
+        to_ref = nr.get("to_ref", nr.get("to", ""))
         if net_name:
             bucket = net_index.setdefault(net_name, [])
             for r in (from_ref, to_ref):
                 if r and r not in bucket:
                     bucket.append(r)
 
-    # ── 4. Trace widths ───────────────────────────────────────────────────
-    trace_widths: dict[str, float] = dict(_NET_CLASS_WIDTH)
-
-    # ── 5. Clean 45° / Manhattan routing (channel-offset so tracks look real) ─
-    routing: list[RouteSegment] = []
-    vias: list[Via] = []
-
-    for idx, nr in enumerate(nets_raw):
-        net_name = nr.get("net", nr.get("name", ""))
-        from_ref = nr.get("from_ref", nr.get("from", ""))
-        to_ref   = nr.get("to_ref",   nr.get("to",   ""))
-        if not (from_ref and to_ref and net_name):
-            continue
-
-        fa = ref_to_comp.get(from_ref)
-        ta = ref_to_comp.get(to_ref)
-        if not fa or not ta:
-            continue
-
-        nc = _net_class(net_name)
-        tw = _NET_CLASS_WIDTH.get(nc, 0.22)
-        layer = "F.Cu" if idx % 3 != 2 or layers < 2 else "B.Cu"
-
-        # Offset channel slightly per net so parallel tracks fan out cleanly like a real PCB
-        lane = ((idx % 7) - 3) * 0.75
-        x1 = fa.x_mm + (fa.w_mm * 0.85 if ta.x_mm > fa.x_mm else fa.w_mm * 0.15)
-        y1 = fa.y_mm + fa.h_mm / 2 + (lane * 0.25)
-        x2 = ta.x_mm + (ta.w_mm * 0.15 if ta.x_mm > fa.x_mm else ta.w_mm * 0.85)
-        y2 = ta.y_mm + ta.h_mm / 2 - (lane * 0.25)
-
-        mx = max(2.2, min(w - 2.2, (x1 + x2) / 2 + lane))
-        chamfer = min(1.2, abs(y2 - y1) * 0.25, abs(mx - x1) * 0.4)
-
-        if chamfer > 0.25:
-            dy_sign = 1.0 if y2 > y1 else -1.0
-            routing.append(RouteSegment(net=net_name, x1_mm=x1, y1_mm=y1, x2_mm=mx - chamfer, y2_mm=y1, width_mm=tw, layer=layer))
-            routing.append(RouteSegment(net=net_name, x1_mm=mx - chamfer, y1_mm=y1, x2_mm=mx, y2_mm=y1 + dy_sign * chamfer, width_mm=tw, layer=layer))
-            routing.append(RouteSegment(net=net_name, x1_mm=mx, y1_mm=y1 + dy_sign * chamfer, x2_mm=mx, y2_mm=y2 - dy_sign * chamfer, width_mm=tw, layer=layer))
-            routing.append(RouteSegment(net=net_name, x1_mm=mx, y1_mm=y2 - dy_sign * chamfer, x2_mm=mx + chamfer if x2 > mx else mx - chamfer, y2_mm=y2, width_mm=tw, layer=layer))
-            routing.append(RouteSegment(net=net_name, x1_mm=mx + chamfer if x2 > mx else mx - chamfer, y1_mm=y2, x2_mm=x2, y2_mm=y2, width_mm=tw, layer=layer))
-        else:
-            routing.append(RouteSegment(net=net_name, x1_mm=x1, y1_mm=y1, x2_mm=mx, y2_mm=y1, width_mm=tw, layer=layer))
-            routing.append(RouteSegment(net=net_name, x1_mm=mx, y1_mm=y1, x2_mm=mx, y2_mm=y2, width_mm=tw, layer=layer))
-            routing.append(RouteSegment(net=net_name, x1_mm=mx, y1_mm=y2, x2_mm=x2, y2_mm=y2, width_mm=tw, layer=layer))
-
-        if layers >= 2 and abs(y1 - y2) > 4.0 and idx % 2 == 0:
-            vias.append(Via(x_mm=mx, y_mm=(y1 + y2) / 2, net=net_name))
-
-    # ── 6. Pads ───────────────────────────────────────────────────────────
+    # ── 4. Rotation-aware real pads ───────────────────────────────────────
     pads: list[Pad] = []
     for c in comps:
-        ref = c.get("ref", c.get("node_id", "U?"))
-        pkg = c.get("package", c.get("footprint", "0603"))
-        cw, ch, pw, ph, n_pads = _pkg_geo(pkg, str(c.get("footprint", "")), str(c.get("name", "")))
-        comp = ref_to_comp.get(ref)
-        if not comp:
+        ref = str(c.get("ref", c.get("node_id", "U?")))
+        pd = ref_to_dict.get(ref)
+        if not pd:
             continue
-        for i in range(n_pads):
-            side = i % 2
-            row = i // 2
-            rows = max(1, (n_pads + 1) // 2)
-            px = comp.x_mm + (pw * 0.45 if side == 0 else comp.w_mm - pw * 0.45)
-            py = comp.y_mm + (comp.h_mm / (rows + 1)) * (row + 1)
-            pads.append(Pad(ref=ref, pad_num=i + 1, x_mm=px, y_mm=py, w_mm=pw, h_mm=ph, net=""))
+        _, _, pw, ph, n_pads = physical_size_mm(c, _pkg_geo)
+        for pdict in generate_pads_for_component(pd, pw, ph, n_pads):
+            pads.append(Pad(**pdict))
 
-    # ── 7. Keepouts (only when RF/ESP module present) ─────────────────────
-    keepouts: list[KeepoutZone] = []
-    if _has_antenna(comps):
-        rf = next((ref_to_comp[c.get("ref", "")] for c in buckets["rf_mcu"] if c.get("ref", "") in ref_to_comp), None)
-        if rf:
-            kx = max(0.0, rf.x_mm + rf.w_mm * 0.65)
-            keepouts.append(KeepoutZone(
-                label="ANTENNA KEEPOUT",
-                polygon=[(kx, rf.y_mm), (w, rf.y_mm), (w, rf.y_mm + rf.h_mm), (kx, rf.y_mm + rf.h_mm)],
-            ))
+    # ── 5. RF Antenna Keepout Zones (built BEFORE routing so copper stays clear!) ─
+    keepouts = [KeepoutZone(label=lbl, polygon=poly) for lbl, poly in keepout_tuples]
+
+    # ── 6. 2-Layer Grid A* Obstacle-Avoiding Pad-to-Pad Autorouter ────────
+    from services.autorouter import autoroute_board
+
+    trace_widths: dict[str, float] = dict(_NET_CLASS_WIDTH)
+    seg_dicts, via_dicts = autoroute_board(
+        board_w=w,
+        board_h=h,
+        layers=layers,
+        pads=pads,
+        nets_raw=nets_raw,
+        mounting_holes=mounting_holes,
+        keepouts=keepouts,
+        net_class_fn=_net_class,
+        net_width_map=_NET_CLASS_WIDTH,
+    )
+    routing: list[RouteSegment] = [RouteSegment(**sd) for sd in seg_dicts]
+    vias: list[Via] = [Via(**vd) for vd in via_dicts]
 
     return LayoutOutput(
         board_w_mm=w,

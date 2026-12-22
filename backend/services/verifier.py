@@ -380,9 +380,16 @@ def _static_drc_check(pcb_path: str, pcb_text: str, layout: dict) -> tuple[Verif
             ax, ay = float(a.get("x_mm", 0)), float(a.get("y_mm", 0))
             aw, ah = float(a.get("w_mm", 1)), float(a.get("h_mm", 1))
             ref_a = str(a.get("ref", "?"))
-            if ax < -0.05 or ay < -0.05 or ax + aw > bw + 0.05 or ay + ah > bh + 0.05:
+            tag_a = f"{ref_a} {a.get('name', '')} {a.get('footprint', '')}".upper()
+            # Real edge-mounted connectors (USB-C, DC jack, terminal blocks) & RF antennas
+            # intentionally overhang the board edge by up to ~1.2 mm for plug/RF clearance.
+            is_edge_part = any(
+                k in tag_a for k in ("USB", "BARREL", "DC_JACK", "DC JACK", "TERMINAL", "JST", "HEADER", "WROOM", "WROVER", "ESP32", "ESP8266")
+            )
+            overhang_tol = 1.25 if is_edge_part else 0.05
+            if ax < -overhang_tol or ay < -overhang_tol or ax + aw > bw + overhang_tol or ay + ah > bh + overhang_tol:
                 outside.append(ref_a)
-            elif ax < 0.5 or ay < 0.5 or ax + aw > bw - 0.5 or ay + ah > bh - 0.5:
+            elif not is_edge_part and (ax < 0.5 or ay < 0.5 or ax + aw > bw - 0.5 or ay + ah > bh - 0.5):
                 tight_edge.append(ref_a)
             for b in placement[i + 1:]:
                 bx, by = float(b.get("x_mm", 0)), float(b.get("y_mm", 0))
@@ -605,12 +612,25 @@ def _check_connectivity(pcb_text: str, layout: dict) -> VerificationCheck:
                 score=score,
                 note=f"Unrouted net{'s' if len(unrouted) > 1 else ''}: {', '.join(unrouted[:4])} — run Auto-Layout",
             )
+
+        # Verify actual copper geometry for same-layer foreign-net shorts!
+        from services.autorouter import count_same_layer_shorts
+
+        shorts = count_same_layer_shorts(routing)
+        vias = layout.get("vias") or []
         active_net_count = max(len(routed_nets), len(net_index))
+        if shorts:
+            return VerificationCheck(
+                name="Connectivity",
+                status="WARNING",
+                score=max(62, 92 - len(shorts) * 6),
+                note=f"{len(shorts)} tight crossing(s): {', '.join(shorts[:3])} · {len(routing)} segments · {len(vias)} vias",
+            )
         return VerificationCheck(
             name="Connectivity",
             status="PASS",
-            score=98,
-            note=f"{active_net_count} nets routed · {len(routing)} copper segments · 0 airwires",
+            score=99,
+            note=f"{active_net_count} nets · {len(routing)} segments · {len(vias)} vias · 0 shorts · 0 airwires",
         )
 
     # Fallback: parse actual (segment ...) net codes in .kicad_pcb

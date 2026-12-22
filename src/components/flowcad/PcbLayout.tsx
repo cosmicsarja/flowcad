@@ -381,7 +381,9 @@ export function PcbLayout({ projectId }: { projectId?: string }) {
   }));
 
   const netCount = Object.keys(netIndex).length;
-  const activeLayerCount = [showFCu, showBCu, showSilk, showCrtYd, showGndVias].filter(Boolean).length;
+  const activeLayerCount = [showFCu, showBCu, showSilk, showCrtYd, showGndVias].filter(
+    Boolean,
+  ).length;
 
   return (
     <div className="relative h-full w-full overflow-hidden" style={{ backgroundColor: KICAD.bg }}>
@@ -392,445 +394,500 @@ export function PcbLayout({ projectId }: { projectId?: string }) {
         defaultGridDots={false}
         onBackgroundClick={() => selectPart(null)}
       >
-            {({ toLocal, snap }) => (
-              <>
-                <defs>
-                  <filter id="pcb-board-shadow" x="-10%" y="-10%" width="120%" height="126%">
-                    <feDropShadow
-                      dx="0"
-                      dy={isDark ? 6 : 5}
-                      stdDeviation={isDark ? 10 : 7}
-                      floodColor="#020617"
-                      floodOpacity={isDark ? 0.65 : 0.22}
-                    />
-                  </filter>
-                </defs>
-
-                {/* ── Theme-aware board background + studio drop shadow + Edge.Cuts ── */}
-                <g filter="url(#pcb-board-shadow)">
-                  <rect
-                    x={BX}
-                    y={BY}
-                    width={b.w}
-                    height={b.h}
-                    rx={cornerR}
-                    fill={KICAD.boardFill}
-                    stroke={KICAD.edgeCuts}
-                    strokeWidth="2.4"
-                  />
-                </g>
-
-                {/* ── Inner FR-4 hairline perimeter bevel ── */}
-                <rect
-                  x={BX + 3.5}
-                  y={BY + 3.5}
-                  width={Math.max(4, b.w - 7)}
-                  height={Math.max(4, b.h - 7)}
-                  rx={Math.max(2, cornerR - 3)}
-                  fill="none"
-                  stroke={isDark ? "rgba(255,255,255,0.08)" : "rgba(15,23,42,0.12)"}
-                  strokeWidth="0.9"
-                  pointerEvents="none"
+        {({ toLocal, snap }) => (
+          <>
+            <defs>
+              <filter id="pcb-board-shadow" x="-10%" y="-10%" width="120%" height="126%">
+                <feDropShadow
+                  dx="0"
+                  dy={isDark ? 6 : 5}
+                  stdDeviation={isDark ? 10 : 7}
+                  floodColor="#020617"
+                  floodOpacity={isDark ? 0.65 : 0.22}
                 />
+              </filter>
+            </defs>
 
-                {/* ── Engineering Drafting Dimension Callouts (Width & Height) ── */}
-                {d.pcbLayoutStatus === "ready" && (
-                  <g pointerEvents="none" opacity={0.82}>
-                    {/* Bottom width dimension */}
-                    <line x1={BX} y1={BY + b.h + 6} x2={BX} y2={BY + b.h + 24} stroke={KICAD.edgeCuts} strokeWidth="0.8" />
-                    <line x1={BX + b.w} y1={BY + b.h + 6} x2={BX + b.w} y2={BY + b.h + 24} stroke={KICAD.edgeCuts} strokeWidth="0.8" />
-                    <line x1={BX} y1={BY + b.h + 18} x2={BX + b.w} y2={BY + b.h + 18} stroke={KICAD.edgeCuts} strokeWidth="0.9" />
-                    <line x1={BX - 3} y1={BY + b.h + 21} x2={BX + 3} y2={BY + b.h + 15} stroke={KICAD.edgeCuts} strokeWidth="1.1" />
-                    <line x1={BX + b.w - 3} y1={BY + b.h + 21} x2={BX + b.w + 3} y2={BY + b.h + 15} stroke={KICAD.edgeCuts} strokeWidth="1.1" />
-                    <rect
-                      x={BX + b.w / 2 - 28}
-                      y={BY + b.h + 11}
-                      width={56}
-                      height={13}
-                      rx={3}
-                      fill={KICAD.bg}
-                    />
-                    <text
-                      x={BX + b.w / 2}
-                      y={BY + b.h + 20.5}
-                      textAnchor="middle"
-                      fill={KICAD.edgeCuts}
-                      className="font-mono text-[8.5px] font-semibold"
-                    >
-                      {`${d.board.w.toFixed(1)} mm`}
-                    </text>
+            {/* ── Theme-aware board background + studio drop shadow + Edge.Cuts ── */}
+            <g filter="url(#pcb-board-shadow)">
+              <rect
+                x={BX}
+                y={BY}
+                width={b.w}
+                height={b.h}
+                rx={cornerR}
+                fill={KICAD.boardFill}
+                stroke={KICAD.edgeCuts}
+                strokeWidth="2.4"
+              />
+            </g>
 
-                    {/* Right height dimension */}
-                    <line x1={BX + b.w + 6} y1={BY} x2={BX + b.w + 26} y2={BY} stroke={KICAD.edgeCuts} strokeWidth="0.8" />
-                    <line x1={BX + b.w + 6} y1={BY + b.h} x2={BX + b.w + 26} y2={BY + b.h} stroke={KICAD.edgeCuts} strokeWidth="0.8" />
-                    <line x1={BX + b.w + 20} y1={BY} x2={BX + b.w + 20} y2={BY + b.h} stroke={KICAD.edgeCuts} strokeWidth="0.9" />
-                    <line x1={BX + b.w + 17} y1={BY + 3} x2={BX + b.w + 23} y2={BY - 3} stroke={KICAD.edgeCuts} strokeWidth="1.1" />
-                    <line x1={BX + b.w + 17} y1={BY + b.h + 3} x2={BX + b.w + 23} y2={BY + b.h - 3} stroke={KICAD.edgeCuts} strokeWidth="1.1" />
-                    <g transform={`translate(${BX + b.w + 30}, ${BY + b.h / 2}) rotate(90)`}>
-                      <rect x={-26} y={-7} width={52} height={13} rx={3} fill={KICAD.bg} />
-                      <text
-                        x={0}
-                        y={2.5}
-                        textAnchor="middle"
-                        fill={KICAD.edgeCuts}
-                        className="font-mono text-[8.5px] font-semibold"
-                      >
-                        {`${d.board.h.toFixed(1)} mm`}
-                      </text>
-                    </g>
-                  </g>
-                )}
+            {/* ── Inner FR-4 hairline perimeter bevel ── */}
+            <rect
+              x={BX + 3.5}
+              y={BY + 3.5}
+              width={Math.max(4, b.w - 7)}
+              height={Math.max(4, b.h - 7)}
+              rx={Math.max(2, cornerR - 3)}
+              fill="none"
+              stroke={isDark ? "rgba(255,255,255,0.08)" : "rgba(15,23,42,0.12)"}
+              strokeWidth="0.9"
+              pointerEvents="none"
+            />
 
-                {/* ── Subtle functional zone dividers on F.SilkS (yellow dashed) ── */}
-                {showSilk && d.pcbLayoutStatus === "ready" && (
-                  <g opacity={0.55} pointerEvents="none">
+            {/* ── Engineering Drafting Dimension Callouts (Width & Height) ── */}
+            {d.pcbLayoutStatus === "ready" && (
+              <g pointerEvents="none" opacity={0.82}>
+                {/* Bottom width dimension */}
+                <line
+                  x1={BX}
+                  y1={BY + b.h + 6}
+                  x2={BX}
+                  y2={BY + b.h + 24}
+                  stroke={KICAD.edgeCuts}
+                  strokeWidth="0.8"
+                />
+                <line
+                  x1={BX + b.w}
+                  y1={BY + b.h + 6}
+                  x2={BX + b.w}
+                  y2={BY + b.h + 24}
+                  stroke={KICAD.edgeCuts}
+                  strokeWidth="0.8"
+                />
+                <line
+                  x1={BX}
+                  y1={BY + b.h + 18}
+                  x2={BX + b.w}
+                  y2={BY + b.h + 18}
+                  stroke={KICAD.edgeCuts}
+                  strokeWidth="0.9"
+                />
+                <line
+                  x1={BX - 3}
+                  y1={BY + b.h + 21}
+                  x2={BX + 3}
+                  y2={BY + b.h + 15}
+                  stroke={KICAD.edgeCuts}
+                  strokeWidth="1.1"
+                />
+                <line
+                  x1={BX + b.w - 3}
+                  y1={BY + b.h + 21}
+                  x2={BX + b.w + 3}
+                  y2={BY + b.h + 15}
+                  stroke={KICAD.edgeCuts}
+                  strokeWidth="1.1"
+                />
+                <rect
+                  x={BX + b.w / 2 - 28}
+                  y={BY + b.h + 11}
+                  width={56}
+                  height={13}
+                  rx={3}
+                  fill={KICAD.bg}
+                />
+                <text
+                  x={BX + b.w / 2}
+                  y={BY + b.h + 20.5}
+                  textAnchor="middle"
+                  fill={KICAD.edgeCuts}
+                  className="font-mono text-[8.5px] font-semibold"
+                >
+                  {`${d.board.w.toFixed(1)} mm`}
+                </text>
+
+                {/* Right height dimension */}
+                <line
+                  x1={BX + b.w + 6}
+                  y1={BY}
+                  x2={BX + b.w + 26}
+                  y2={BY}
+                  stroke={KICAD.edgeCuts}
+                  strokeWidth="0.8"
+                />
+                <line
+                  x1={BX + b.w + 6}
+                  y1={BY + b.h}
+                  x2={BX + b.w + 26}
+                  y2={BY + b.h}
+                  stroke={KICAD.edgeCuts}
+                  strokeWidth="0.8"
+                />
+                <line
+                  x1={BX + b.w + 20}
+                  y1={BY}
+                  x2={BX + b.w + 20}
+                  y2={BY + b.h}
+                  stroke={KICAD.edgeCuts}
+                  strokeWidth="0.9"
+                />
+                <line
+                  x1={BX + b.w + 17}
+                  y1={BY + 3}
+                  x2={BX + b.w + 23}
+                  y2={BY - 3}
+                  stroke={KICAD.edgeCuts}
+                  strokeWidth="1.1"
+                />
+                <line
+                  x1={BX + b.w + 17}
+                  y1={BY + b.h + 3}
+                  x2={BX + b.w + 23}
+                  y2={BY + b.h - 3}
+                  stroke={KICAD.edgeCuts}
+                  strokeWidth="1.1"
+                />
+                <g transform={`translate(${BX + b.w + 30}, ${BY + b.h / 2}) rotate(90)`}>
+                  <rect x={-26} y={-7} width={52} height={13} rx={3} fill={KICAD.bg} />
+                  <text
+                    x={0}
+                    y={2.5}
+                    textAnchor="middle"
+                    fill={KICAD.edgeCuts}
+                    className="font-mono text-[8.5px] font-semibold"
+                  >
+                    {`${d.board.h.toFixed(1)} mm`}
+                  </text>
+                </g>
+              </g>
+            )}
+
+            {/* ── Subtle functional zone dividers on F.SilkS (yellow dashed) ── */}
+            {showSilk && d.pcbLayoutStatus === "ready" && (
+              <g opacity={0.55} pointerEvents="none">
+                <line
+                  x1={BX + b.w * 0.52}
+                  y1={BY + 18}
+                  x2={BX + b.w * 0.52}
+                  y2={BY + b.h * 0.42}
+                  stroke={KICAD.edgeCuts}
+                  strokeWidth="0.9"
+                  strokeDasharray="6 4"
+                />
+                <line
+                  x1={BX + 18}
+                  y1={BY + b.h * 0.55}
+                  x2={BX + b.w * 0.46}
+                  y2={BY + b.h * 0.55}
+                  stroke={KICAD.edgeCuts}
+                  strokeWidth="0.9"
+                  strokeDasharray="6 4"
+                />
+                <text
+                  x={BX + 20}
+                  y={BY + 20}
+                  fill={KICAD.silk}
+                  className="font-mono text-[7px] tracking-widest uppercase"
+                >
+                  POWER / CTRL
+                </text>
+                <text
+                  x={BX + b.w - 20}
+                  y={BY + 20}
+                  textAnchor="end"
+                  fill={KICAD.silk}
+                  className="font-mono text-[7px] tracking-widest uppercase"
+                >
+                  IO / RF
+                </text>
+              </g>
+            )}
+
+            {/* ── GND stitching via grid ─────────────────────────── */}
+            {showGndVias &&
+              gndVias.map((pt, i) => (
+                <g key={`gv-${i}`} pointerEvents="none" opacity={0.85}>
+                  <circle cx={pt.x} cy={pt.y} r="2.2" fill={KICAD.gndViaCopper} />
+                  <circle cx={pt.x} cy={pt.y} r="0.9" fill={KICAD.gndViaHole} />
+                </g>
+              ))}
+
+            {/* ── Keepout zones ──────────────────────────────────── */}
+            {keepoutSvgs.map((kz, i) => (
+              <KeepoutSvg key={i} points={kz.points} label={kz.label} pal={KICAD} />
+            ))}
+
+            {/* ── Bottom copper traces (B.Cu — KiCad Blue) ───────── */}
+            {d.pcbLayoutStatus === "ready" &&
+              viewMode === "copper" &&
+              showBCu &&
+              d.layout?.routing
+                .filter((seg) => seg.layer === "B.Cu")
+                .map((seg, i) => {
+                  if (hiddenNets.has(seg.net)) return null;
+                  const tw = traceWidthPx(traceWidths[seg.net] ?? seg.width_mm ?? 0.25);
+                  return (
                     <line
-                      x1={BX + b.w * 0.52}
-                      y1={BY + 18}
-                      x2={BX + b.w * 0.52}
-                      y2={BY + b.h * 0.42}
-                      stroke={KICAD.edgeCuts}
-                      strokeWidth="0.9"
-                      strokeDasharray="6 4"
+                      key={`bcu-${i}`}
+                      x1={BX + seg.x1_mm * PX}
+                      y1={BY + seg.y1_mm * PX}
+                      x2={BX + seg.x2_mm * PX}
+                      y2={BY + seg.y2_mm * PX}
+                      stroke={KICAD.bCu}
+                      strokeWidth={tw}
+                      strokeLinecap="round"
+                      opacity={0.92}
                     />
+                  );
+                })}
+
+            {/* ── Top copper traces (F.Cu — KiCad Red) ───────────── */}
+            {d.pcbLayoutStatus === "ready" &&
+              viewMode === "copper" &&
+              showFCu &&
+              d.layout?.routing
+                .filter((seg) => seg.layer !== "B.Cu")
+                .map((seg, i) => {
+                  if (hiddenNets.has(seg.net)) return null;
+                  const tw = traceWidthPx(traceWidths[seg.net] ?? seg.width_mm ?? 0.25);
+                  return (
                     <line
-                      x1={BX + 18}
-                      y1={BY + b.h * 0.55}
-                      x2={BX + b.w * 0.46}
-                      y2={BY + b.h * 0.55}
-                      stroke={KICAD.edgeCuts}
-                      strokeWidth="0.9"
-                      strokeDasharray="6 4"
+                      key={`fcu-${i}`}
+                      x1={BX + seg.x1_mm * PX}
+                      y1={BY + seg.y1_mm * PX}
+                      x2={BX + seg.x2_mm * PX}
+                      y2={BY + seg.y2_mm * PX}
+                      stroke={KICAD.fCu}
+                      strokeWidth={tw}
+                      strokeLinecap="round"
+                      opacity={0.95}
                     />
-                    <text
-                      x={BX + 20}
-                      y={BY + 20}
-                      fill={KICAD.silk}
-                      className="font-mono text-[7px] tracking-widest uppercase"
-                    >
-                      POWER / CTRL
-                    </text>
-                    <text
-                      x={BX + b.w - 20}
-                      y={BY + 20}
-                      textAnchor="end"
-                      fill={KICAD.silk}
-                      className="font-mono text-[7px] tracking-widest uppercase"
-                    >
-                      IO / RF
-                    </text>
+                  );
+                })}
+
+            {/* ── Real KiCad SMD / THT Pads (Red F.Cu pads) ──────── */}
+            {d.pcbLayoutStatus === "ready" &&
+              showFCu &&
+              d.layout?.pads.map((pad, i) => {
+                if (hiddenNets.has(pad.net)) return null;
+                const pw = Math.max(3.5, pad.w_mm * PX);
+                const ph = Math.max(3.5, pad.h_mm * PX);
+                return (
+                  <rect
+                    key={`pad-${pad.ref}-${pad.pad_num}-${i}`}
+                    x={BX + pad.x_mm * PX - pw / 2}
+                    y={BY + pad.y_mm * PX - ph / 2}
+                    width={pw}
+                    height={ph}
+                    rx={0.8}
+                    fill={pad.layer === "B.Cu" ? KICAD.bCu : KICAD.fCuPad}
+                    stroke="rgba(255,255,255,0.22)"
+                    strokeWidth="0.4"
+                    className="cursor-pointer hover:brightness-125"
+                  >
+                    <title>{`${pad.ref} pin ${pad.pad_num} (${pad.net || "NC"})`}</title>
+                  </rect>
+                );
+              })}
+
+            {/* ── Signal Vias (silver ring + dark drill) ─────────── */}
+            {d.pcbLayoutStatus === "ready" &&
+              d.layout?.vias.map((via, i) => {
+                if (hiddenNets.has(via.net)) return null;
+                const rOuter = Math.max(2.6, (via.outer_mm / 2) * PX);
+                const rDrill = Math.max(1.2, (via.drill_mm / 2) * PX);
+                return (
+                  <g key={`via-${i}`}>
+                    <circle
+                      cx={BX + via.x_mm * PX}
+                      cy={BY + via.y_mm * PX}
+                      r={rOuter}
+                      fill={KICAD.viaRing}
+                    />
+                    <circle
+                      cx={BX + via.x_mm * PX}
+                      cy={BY + via.y_mm * PX}
+                      r={rDrill}
+                      fill={KICAD.viaHole}
+                    />
                   </g>
-                )}
+                );
+              })}
 
-                {/* ── GND stitching via grid ─────────────────────────── */}
-                {showGndVias &&
-                  gndVias.map((pt, i) => (
-                    <g key={`gv-${i}`} pointerEvents="none" opacity={0.85}>
-                      <circle cx={pt.x} cy={pt.y} r="2.2" fill={KICAD.gndViaCopper} />
-                      <circle cx={pt.x} cy={pt.y} r="0.9" fill={KICAD.gndViaHole} />
-                    </g>
-                  ))}
+            {/* ── Corner Mounting Holes (H1–H4, cyan ring + silk label) ── */}
+            {mountingHoleSvg.map((mh) => (
+              <MountingHoleSvg
+                key={mh.label}
+                cx={mh.cx}
+                cy={mh.cy}
+                r={mh.r}
+                label={mh.label}
+                showSilk={showSilk}
+                pal={KICAD}
+              />
+            ))}
 
-                {/* ── Keepout zones ──────────────────────────────────── */}
-                {keepoutSvgs.map((kz, i) => (
-                  <KeepoutSvg key={i} points={kz.points} label={kz.label} pal={KICAD} />
-                ))}
+            {/* ── Loading skeleton ───────────────────────────────── */}
+            {d.pcbLayoutStatus === "loading" && (
+              <>
+                <SkeletonRect x={BX + 20} y={BY + 20} w={80} h={50} />
+                <SkeletonRect x={BX + 120} y={BY + 30} w={60} h={40} />
+                <SkeletonRect x={BX + 200} y={BY + 20} w={90} h={60} />
+                <SkeletonRect x={BX + 20} y={BY + 100} w={40} h={25} />
+                <SkeletonRect x={BX + 80} y={BY + 110} w={40} h={25} />
+              </>
+            )}
 
-                {/* ── Bottom copper traces (B.Cu — KiCad Blue) ───────── */}
-                {d.pcbLayoutStatus === "ready" &&
-                  viewMode === "copper" &&
-                  showBCu &&
-                  d.layout?.routing
-                    .filter((seg) => seg.layer === "B.Cu")
-                    .map((seg, i) => {
-                      if (hiddenNets.has(seg.net)) return null;
-                      const tw = traceWidthPx(
-                        traceWidths[seg.net] ?? seg.width_mm ?? 0.25,
-                      );
-                      return (
-                        <line
-                          key={`bcu-${i}`}
-                          x1={BX + seg.x1_mm * PX}
-                          y1={BY + seg.y1_mm * PX}
-                          x2={BX + seg.x2_mm * PX}
-                          y2={BY + seg.y2_mm * PX}
-                          stroke={KICAD.bCu}
-                          strokeWidth={tw}
-                          strokeLinecap="round"
-                          opacity={0.92}
-                        />
-                      );
-                    })}
+            {/* ── Error state ────────────────────────────────────── */}
+            {d.pcbLayoutStatus === "error" && (
+              <foreignObject x={BX + 20} y={BY + 30} width={Math.max(280, b.w - 40)} height={100}>
+                <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-red-500/40 bg-red-500/10 p-4 text-center">
+                  <span className="font-mono text-[10px] font-semibold text-red-400">
+                    ⚠ PCB LAYOUT ERROR
+                  </span>
+                  <span className="font-mono text-[9px] text-red-300/80">{d.pcbLayoutError}</span>
+                </div>
+              </foreignObject>
+            )}
 
-                {/* ── Top copper traces (F.Cu — KiCad Red) ───────────── */}
-                {d.pcbLayoutStatus === "ready" &&
-                  viewMode === "copper" &&
-                  showFCu &&
-                  d.layout?.routing
-                    .filter((seg) => seg.layer !== "B.Cu")
-                    .map((seg, i) => {
-                      if (hiddenNets.has(seg.net)) return null;
-                      const tw = traceWidthPx(
-                        traceWidths[seg.net] ?? seg.width_mm ?? 0.25,
-                      );
-                      return (
-                        <line
-                          key={`fcu-${i}`}
-                          x1={BX + seg.x1_mm * PX}
-                          y1={BY + seg.y1_mm * PX}
-                          x2={BX + seg.x2_mm * PX}
-                          y2={BY + seg.y2_mm * PX}
-                          stroke={KICAD.fCu}
-                          strokeWidth={tw}
-                          strokeLinecap="round"
-                          opacity={0.95}
-                        />
-                      );
-                    })}
-
-                {/* ── Real KiCad SMD / THT Pads (Red F.Cu pads) ──────── */}
-                {d.pcbLayoutStatus === "ready" &&
-                  showFCu &&
-                  d.layout?.pads.map((pad, i) => {
-                    if (hiddenNets.has(pad.net)) return null;
-                    const pw = Math.max(3.5, pad.w_mm * PX);
-                    const ph = Math.max(3.5, pad.h_mm * PX);
-                    return (
+            {/* ── Component Footprints (Magenta Courtyard + Yellow Silkscreen) ── */}
+            {d.pcbLayoutStatus === "ready" &&
+              d.parts.map((p) => {
+                const active = d.selected === p.ref;
+                const bad = outOfSpec(p.px, p.py, p.pw, p.ph);
+                const cx = BX + p.px + p.pw / 2;
+                const cy = BY + p.py + p.ph / 2;
+                return (
+                  <g
+                    key={p.ref}
+                    className="cursor-move"
+                    onPointerDown={(e) =>
+                      drag(e, {
+                        toLocal,
+                        snap,
+                        start: { x: p.px, y: p.py },
+                        onMove: (x, y) => movePcb(p.ref, x, y),
+                        onSelect: () => selectPart(p.ref),
+                      })
+                    }
+                  >
+                    {/* Courtyard outline (Magenta F.CrtYd) */}
+                    {showCrtYd && (
                       <rect
-                        key={`pad-${pad.ref}-${pad.pad_num}-${i}`}
-                        x={BX + pad.x_mm * PX - pw / 2}
-                        y={BY + pad.y_mm * PX - ph / 2}
-                        width={pw}
-                        height={ph}
-                        rx={0.8}
-                        fill={pad.layer === "B.Cu" ? KICAD.bCu : KICAD.fCuPad}
-                        stroke="rgba(255,255,255,0.22)"
-                        strokeWidth="0.4"
-                        className="cursor-pointer hover:brightness-125"
-                      >
-                        <title>{`${pad.ref} pin ${pad.pad_num} (${pad.net || "NC"})`}</title>
-                      </rect>
-                    );
-                  })}
-
-                {/* ── Signal Vias (silver ring + dark drill) ─────────── */}
-                {d.pcbLayoutStatus === "ready" &&
-                  d.layout?.vias.map((via, i) => {
-                    if (hiddenNets.has(via.net)) return null;
-                    const rOuter = Math.max(2.6, (via.outer_mm / 2) * PX);
-                    const rDrill = Math.max(1.2, (via.drill_mm / 2) * PX);
-                    return (
-                      <g key={`via-${i}`}>
-                        <circle
-                          cx={BX + via.x_mm * PX}
-                          cy={BY + via.y_mm * PX}
-                          r={rOuter}
-                          fill={KICAD.viaRing}
+                        x={BX + p.px - 2.5}
+                        y={BY + p.py - 2.5}
+                        width={p.pw + 5}
+                        height={p.ph + 5}
+                        rx={1}
+                        fill={active ? "rgba(34,211,238,0.14)" : "transparent"}
+                        stroke={active ? KICAD.holeRing : bad ? KICAD.silk : KICAD.courtyard}
+                        strokeWidth={active ? 1.8 : 0.9}
+                      />
+                    )}
+                    {/* Silkscreen body outline + footprint-aware inner graphic */}
+                    {showSilk && (
+                      <>
+                        <rect
+                          x={BX + p.px}
+                          y={BY + p.py}
+                          width={p.pw}
+                          height={p.ph}
+                          rx={1.5}
+                          fill={
+                            viewMode === "objects" ? KICAD.bodyFillObjects : KICAD.bodyFillCopper
+                          }
+                          stroke={active ? KICAD.holeRing : KICAD.silk}
+                          strokeWidth={active ? 1.8 : 1.05}
                         />
-                        <circle
-                          cx={BX + via.x_mm * PX}
-                          cy={BY + via.y_mm * PX}
-                          r={rDrill}
-                          fill={KICAD.viaHole}
-                        />
-                      </g>
-                    );
-                  })}
-
-                {/* ── Corner Mounting Holes (H1–H4, cyan ring + silk label) ── */}
-                {mountingHoleSvg.map((mh) => (
-                  <MountingHoleSvg
-                    key={mh.label}
-                    cx={mh.cx}
-                    cy={mh.cy}
-                    r={mh.r}
-                    label={mh.label}
-                    showSilk={showSilk}
-                    pal={KICAD}
-                  />
-                ))}
-
-                {/* ── Loading skeleton ───────────────────────────────── */}
-                {d.pcbLayoutStatus === "loading" && (
-                  <>
-                    <SkeletonRect x={BX + 20} y={BY + 20} w={80} h={50} />
-                    <SkeletonRect x={BX + 120} y={BY + 30} w={60} h={40} />
-                    <SkeletonRect x={BX + 200} y={BY + 20} w={90} h={60} />
-                    <SkeletonRect x={BX + 20} y={BY + 100} w={40} h={25} />
-                    <SkeletonRect x={BX + 80} y={BY + 110} w={40} h={25} />
-                  </>
-                )}
-
-                {/* ── Error state ────────────────────────────────────── */}
-                {d.pcbLayoutStatus === "error" && (
-                  <foreignObject x={BX + 20} y={BY + 30} width={Math.max(280, b.w - 40)} height={100}>
-                    <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-red-500/40 bg-red-500/10 p-4 text-center">
-                      <span className="font-mono text-[10px] font-semibold text-red-400">
-                        ⚠ PCB LAYOUT ERROR
-                      </span>
-                      <span className="font-mono text-[9px] text-red-300/80">
-                        {d.pcbLayoutError}
-                      </span>
-                    </div>
-                  </foreignObject>
-                )}
-
-                {/* ── Component Footprints (Magenta Courtyard + Yellow Silkscreen) ── */}
-                {d.pcbLayoutStatus === "ready" &&
-                  d.parts.map((p) => {
-                    const active = d.selected === p.ref;
-                    const bad = outOfSpec(p.px, p.py, p.pw, p.ph);
-                    const cx = BX + p.px + p.pw / 2;
-                    const cy = BY + p.py + p.ph / 2;
-                    const rot = p.rotation || 0;
-                    return (
-                      <g
-                        key={p.ref}
-                        className="cursor-move"
-                        transform={rot ? `rotate(${rot}, ${cx}, ${cy})` : undefined}
-                        onPointerDown={(e) =>
-                          drag(e, {
-                            toLocal,
-                            snap,
-                            start: { x: p.px, y: p.py },
-                            onMove: (x, y) => movePcb(p.ref, x, y),
-                            onSelect: () => selectPart(p.ref),
-                          })
-                        }
-                      >
-                        {/* Courtyard outline (Magenta F.CrtYd) */}
-                        {showCrtYd && (
-                          <rect
-                            x={BX + p.px - 2.5}
-                            y={BY + p.py - 2.5}
-                            width={p.pw + 5}
-                            height={p.ph + 5}
-                            rx={1}
-                            fill={active ? "rgba(34,211,238,0.14)" : "transparent"}
-                            stroke={
-                              active
-                                ? KICAD.holeRing
-                                : bad
-                                  ? KICAD.silk
-                                  : KICAD.courtyard
-                            }
-                            strokeWidth={active ? 1.8 : 0.9}
-                          />
-                        )}
-                        {/* Silkscreen body outline + footprint-aware inner graphic */}
-                        {showSilk && (
+                        {/* Footprint-specific center detail (resistor/cap caps, IC notch, LED dot) */}
+                        {(p.ref.toUpperCase().startsWith("R") ||
+                          p.ref.toUpperCase().startsWith("C")) && (
                           <>
                             <rect
                               x={BX + p.px}
-                              y={BY + p.py}
-                              width={p.pw}
-                              height={p.ph}
-                              rx={1.5}
-                              fill={viewMode === "objects" ? KICAD.bodyFillObjects : KICAD.bodyFillCopper}
-                              stroke={active ? KICAD.holeRing : KICAD.silk}
-                              strokeWidth={active ? 1.8 : 1.05}
+                              y={BY + p.py + 0.5}
+                              width={Math.max(2, p.pw * 0.22)}
+                              height={Math.max(2, p.ph - 1)}
+                              fill={isDark ? "rgba(226,232,240,0.28)" : "rgba(100,116,139,0.28)"}
                             />
-                            {/* Footprint-specific center detail (resistor/cap caps, IC notch, LED dot) */}
-                            {(p.ref.toUpperCase().startsWith("R") || p.ref.toUpperCase().startsWith("C")) && (
-                              <>
-                                <rect
-                                  x={BX + p.px}
-                                  y={BY + p.py + 0.5}
-                                  width={Math.max(2, p.pw * 0.22)}
-                                  height={Math.max(2, p.ph - 1)}
-                                  fill={isDark ? "rgba(226,232,240,0.28)" : "rgba(100,116,139,0.28)"}
-                                />
-                                <rect
-                                  x={BX + p.px + p.pw - Math.max(2, p.pw * 0.22)}
-                                  y={BY + p.py + 0.5}
-                                  width={Math.max(2, p.pw * 0.22)}
-                                  height={Math.max(2, p.ph - 1)}
-                                  fill={isDark ? "rgba(226,232,240,0.28)" : "rgba(100,116,139,0.28)"}
-                                />
-                              </>
-                            )}
-                            {p.ref.toUpperCase().startsWith("LED") && (
-                              <circle
-                                cx={cx}
-                                cy={cy}
-                                r={Math.max(2, Math.min(p.pw, p.ph) * 0.28)}
-                                fill="#16a34a"
-                                opacity={0.75}
-                              />
-                            )}
-                            {(p.ref.toUpperCase().startsWith("U") || p.ref.toUpperCase().startsWith("Q")) && (
-                              <rect
-                                x={BX + p.px + p.pw * 0.14}
-                                y={BY + p.py + p.ph * 0.16}
-                                width={p.pw * 0.72}
-                                height={p.ph * 0.68}
-                                rx={1.2}
-                                fill={isDark ? "rgba(15,23,42,0.72)" : "rgba(30,41,59,0.16)"}
-                                stroke={isDark ? "rgba(248,250,252,0.2)" : "rgba(15,23,42,0.28)"}
-                                strokeWidth="0.6"
-                              />
-                            )}
-                            {/* Pin-1 dot */}
-                            <circle
-                              cx={BX + p.px + Math.min(5, p.pw * 0.22)}
-                              cy={BY + p.py + Math.min(5, p.ph * 0.22)}
-                              r="1.5"
-                              fill={KICAD.silk}
+                            <rect
+                              x={BX + p.px + p.pw - Math.max(2, p.pw * 0.22)}
+                              y={BY + p.py + 0.5}
+                              width={Math.max(2, p.pw * 0.22)}
+                              height={Math.max(2, p.ph - 1)}
+                              fill={isDark ? "rgba(226,232,240,0.28)" : "rgba(100,116,139,0.28)"}
                             />
-                            {/* Reference designator */}
-                            <text
-                              x={cx}
-                              y={BY + p.py - 5}
-                              textAnchor="middle"
-                              fill={active ? KICAD.holeRing : KICAD.silk}
-                              className="font-mono text-[10px] font-bold pointer-events-none"
-                            >
-                              {p.ref}
-                            </text>
                           </>
                         )}
-                      </g>
-                    );
-                  })}
-
-                {/* ── Bottom Silkscreen Board Stamp (like reference image) ── */}
-                {showSilk && d.pcbLayoutStatus === "ready" && (
-                  <g pointerEvents="none">
-                    <text
-                      x={BX + 14}
-                      y={BY + b.h - 22}
-                      fill={KICAD.edgeCuts}
-                      className="font-mono text-[9px] font-medium"
-                      opacity={0.85}
-                    >
-                      {d.meta.title || "FlowCAD PCB"}
-                    </text>
-                    <text
-                      x={BX + 14}
-                      y={BY + b.h - 11}
-                      fill={KICAD.edgeCuts}
-                      className="font-mono text-[7px]"
-                      opacity={0.65}
-                    >
-                      {`${d.board.w.toFixed(1)} × ${d.board.h.toFixed(1)} mm · ${d.layout?.layers ?? 2}L FR-4 · ${d.parts.length} parts`}
-                    </text>
+                        {p.ref.toUpperCase().startsWith("LED") && (
+                          <circle
+                            cx={cx}
+                            cy={cy}
+                            r={Math.max(2, Math.min(p.pw, p.ph) * 0.28)}
+                            fill="#16a34a"
+                            opacity={0.75}
+                          />
+                        )}
+                        {(p.ref.toUpperCase().startsWith("U") ||
+                          p.ref.toUpperCase().startsWith("Q")) && (
+                          <rect
+                            x={BX + p.px + p.pw * 0.14}
+                            y={BY + p.py + p.ph * 0.16}
+                            width={p.pw * 0.72}
+                            height={p.ph * 0.68}
+                            rx={1.2}
+                            fill={isDark ? "rgba(15,23,42,0.72)" : "rgba(30,41,59,0.16)"}
+                            stroke={isDark ? "rgba(248,250,252,0.2)" : "rgba(15,23,42,0.28)"}
+                            strokeWidth="0.6"
+                          />
+                        )}
+                        {/* Pin-1 dot */}
+                        <circle
+                          cx={BX + p.px + Math.min(5, p.pw * 0.22)}
+                          cy={BY + p.py + Math.min(5, p.ph * 0.22)}
+                          r="1.5"
+                          fill={KICAD.silk}
+                        />
+                        {/* Reference designator */}
+                        <text
+                          x={cx}
+                          y={BY + p.py - 5}
+                          textAnchor="middle"
+                          fill={active ? KICAD.holeRing : KICAD.silk}
+                          className="font-mono text-[10px] font-bold pointer-events-none"
+                        >
+                          {p.ref}
+                        </text>
+                      </>
+                    )}
                   </g>
-                )}
+                );
+              })}
 
-                {/* ── Footer summary / DRC warning ───────────────────── */}
-                {d.drcNote && (
-                  <text
-                    x={BX}
-                    y={BY - 10}
-                    fill={KICAD.silk}
-                    className="font-mono text-[9px]"
-                  >
-                    ⚠ DRC: {d.drcNote}
-                  </text>
-                )}
-              </>
+            {/* ── Bottom Silkscreen Board Stamp (like reference image) ── */}
+            {showSilk && d.pcbLayoutStatus === "ready" && (
+              <g pointerEvents="none">
+                <text
+                  x={BX + 14}
+                  y={BY + b.h - 22}
+                  fill={KICAD.edgeCuts}
+                  className="font-mono text-[9px] font-medium"
+                  opacity={0.85}
+                >
+                  {d.meta.title || "FlowCAD PCB"}
+                </text>
+                <text
+                  x={BX + 14}
+                  y={BY + b.h - 11}
+                  fill={KICAD.edgeCuts}
+                  className="font-mono text-[7px]"
+                  opacity={0.65}
+                >
+                  {`${d.board.w.toFixed(1)} × ${d.board.h.toFixed(1)} mm · ${d.layout?.layers ?? 2}L FR-4 · ${d.parts.length} parts`}
+                </text>
+              </g>
             )}
-          </CadCanvas>
+
+            {/* ── Footer summary / DRC warning ───────────────────── */}
+            {d.drcNote && (
+              <text x={BX} y={BY - 10} fill={KICAD.silk} className="font-mono text-[9px]">
+                ⚠ DRC: {d.drcNote}
+              </text>
+            )}
+          </>
+        )}
+      </CadCanvas>
 
       {/* Compact top-left board status pill */}
       <div className="glass-panel pointer-events-none absolute top-3 left-3 z-20 rounded-lg px-2.5 py-1 font-mono text-[11px] font-medium text-foreground">

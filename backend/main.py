@@ -119,17 +119,25 @@ async def startup_event():
     logger.info("FlowCAD API v2 ready. Docs: http://localhost:8000/docs")
     logger.info("Routes registered: %d", len(app.routes))
 
-    # LLM provider info — accept Groq OR Gemini
+    # LLM provider chain info (matches services/llm_client.py priority: Gemini → Groq → Meta AI)
     import os
-    groq_key = settings.groq_api_key or os.environ.get("GROQ_API_KEY", "")
-    gemini_key = settings.gemini_api_key or os.environ.get("GEMINI_API_KEY", "")
+    gemini_key = (settings.gemini_api_key or os.environ.get("GEMINI_API_KEY", "")).strip()
+    groq_key = (settings.groq_api_key or os.environ.get("GROQ_API_KEY", "")).strip()
+    meta_key = (settings.meta_api_key or os.environ.get("META_API_KEY", "")).strip()
+    chain: list[str] = []
+    if gemini_key:
+        from core.gemini_client import active_model_name as gem_model
+        chain.append(f"Gemini ({gem_model()})")
     if groq_key:
-        logger.info("LLM provider: Groq (llama-3.3-70b + fallbacks)")
-    elif gemini_key:
-        from core.gemini_client import active_model_name
-        logger.info("LLM provider: Google Gemini (%s)", active_model_name())
+        from core.groq_client import active_model_name as groq_model
+        chain.append(f"Groq ({groq_model()})")
+    if meta_key:
+        from core.meta_client import active_model_name as meta_model
+        chain.append(f"Meta AI ({meta_model()})")
+    if chain:
+        logger.info("LLM provider chain: %s", " -> ".join(chain))
     else:
-        logger.warning("No LLM API key found. Set GROQ_API_KEY or GEMINI_API_KEY in .env — generation will fail.")
+        logger.warning("No LLM API key found. Set GEMINI_API_KEY, GROQ_API_KEY, or META_API_KEY in .env — generation will fail.")
 
     # Supabase info
     if not settings.supabase_url:

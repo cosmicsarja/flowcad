@@ -14,6 +14,7 @@ import {
   apiPatch,
   apiDelete,
 } from "./api";
+import { supabase } from "@/integrations/supabase/client";
 
 export type ProjectPreviewLayout = {
   board_w_mm: number;
@@ -614,9 +615,16 @@ const wait = (ms: number) => new Promise((r) => window.setTimeout(r, ms));
 
 export function isLocalEditCommand(text: string): boolean {
   const t = text.trim().toLowerCase();
-  const move = /^move\s+(?:the\s+)?([a-z0-9\-.\s]+?)\s+to\s+(?:the\s+)?(left|right|top|bottom|center|middle)$/.test(t);
-  const add = /^add\s+(?:an?\s+)?(capacitor|resistor|led|connector|button|switch|header|diode|ic|buzzer)\b/.test(t);
-  const resize = /(smaller|bigger|larger|shrink|grow|resize)/.test(t) && /board|pcb|outline|margin/.test(t);
+  const move =
+    /^move\s+(?:the\s+)?([a-z0-9\-.\s]+?)\s+to\s+(?:the\s+)?(left|right|top|bottom|center|middle)$/.test(
+      t,
+    );
+  const add =
+    /^add\s+(?:an?\s+)?(capacitor|resistor|led|connector|button|switch|header|diode|ic|buzzer)\b/.test(
+      t,
+    );
+  const resize =
+    /(smaller|bigger|larger|shrink|grow|resize)/.test(t) && /board|pcb|outline|margin/.test(t);
   const swap = /^(?:replace|swap)\s+(?:the\s+)?([a-z0-9\-.\s]+?)\s+(?:with|for)/.test(t);
   return move || add || resize || swap;
 }
@@ -632,11 +640,11 @@ export function isGenerationPrompt(text: string) {
  * sets all per-view status fields.
  */
 function applyDesignState(ds: Record<string, unknown>): Partial<DesignState> {
-  const stagesDone: string[] = (ds['stages_done'] as string[]) || [];
-  const currentStage: string = (ds['stage'] as string) || "requirements";
+  const stagesDone: string[] = (ds["stages_done"] as string[]) || [];
+  const currentStage: string = (ds["stage"] as string) || "requirements";
 
   // Architecture
-  const arch = ds['architecture'] as { nodes?: unknown[]; edges?: unknown[] } | null;
+  const arch = ds["architecture"] as { nodes?: unknown[]; edges?: unknown[] } | null;
 
   // Layout → Parts + Nets
   let parts: Part[] = [];
@@ -647,8 +655,8 @@ function applyDesignState(ds: Record<string, unknown>): Partial<DesignState> {
   let schematicStatus: ViewStatus = "idle";
   let schematicError: string | null = null;
 
-  if (ds['layout']) {
-    layout = ds['layout'] as LayoutData;
+  if (ds["layout"]) {
+    layout = ds["layout"] as LayoutData;
     try {
       const mapped = layoutDataToParts(layout);
       parts = mapped.parts;
@@ -669,53 +677,55 @@ function applyDesignState(ds: Record<string, unknown>): Partial<DesignState> {
   }
 
   // Enrich parts with BOM cost, justification, specs, datasheet, and description from backend components
-  const rawComps = (ds['components'] as { components?: Array<Record<string, unknown>> } | undefined)?.components;
+  const rawComps = (ds["components"] as { components?: Array<Record<string, unknown>> } | undefined)
+    ?.components;
   if (rawComps && rawComps.length > 0) {
     const byRef = new Map<string, Record<string, unknown>>();
     for (const c of rawComps) {
-      if (typeof c['ref'] === "string") byRef.set(c['ref'], c);
+      if (typeof c["ref"] === "string") byRef.set(c["ref"], c);
     }
     if (parts.length > 0) {
       parts = parts.map((p) => {
         const c = byRef.get(p.ref);
         if (!c) return p;
-        const rawSpecs = Array.isArray(c['specs']) ? (c['specs'] as Array<[string, string]>) : [];
+        const rawSpecs = Array.isArray(c["specs"]) ? (c["specs"] as Array<[string, string]>) : [];
         return {
           ...p,
-          unit: typeof c['unit_cost'] === "number" ? c['unit_cost'] : p.unit,
-          qty: typeof c['qty'] === "number" ? c['qty'] : p.qty,
-          pkg: typeof c['package'] === "string" && c['package'] ? c['package'] : p.pkg,
-          desc: typeof c['description'] === "string" && c['description'] ? c['description'] : p.desc,
+          unit: typeof c["unit_cost"] === "number" ? c["unit_cost"] : p.unit,
+          qty: typeof c["qty"] === "number" ? c["qty"] : p.qty,
+          pkg: typeof c["package"] === "string" && c["package"] ? c["package"] : p.pkg,
+          desc:
+            typeof c["description"] === "string" && c["description"] ? c["description"] : p.desc,
           reasoning:
-            typeof c['justification'] === "string" && c['justification']
-              ? c['justification']
+            typeof c["justification"] === "string" && c["justification"]
+              ? c["justification"]
               : p.reasoning,
           specs: rawSpecs.length > 0 ? rawSpecs : p.specs,
           datasheet:
-            typeof c['datasheet_url'] === "string" && c['datasheet_url']
-              ? c['datasheet_url']
+            typeof c["datasheet_url"] === "string" && c["datasheet_url"]
+              ? c["datasheet_url"]
               : p.datasheet,
         };
       });
     } else {
       // Populate BOM / schematic parts early before layout finishes
       parts = rawComps.map((c, idx) => {
-        const ref = String(c['ref'] || `U${idx + 1}`);
-        const pkg = String(c['package'] || c['footprint'] || "0603");
+        const ref = String(c["ref"] || `U${idx + 1}`);
+        const pkg = String(c["package"] || c["footprint"] || "0603");
         const sym = symForRef(ref, pkg);
         const geo = SYM_GEO[sym] ?? SYM_GEO["ic"];
         return {
           ref,
-          name: String(c['name'] || ref),
+          name: String(c["name"] || ref),
           value: pkg,
           pkg,
-          unit: typeof c['unit_cost'] === "number" ? c['unit_cost'] : 0.1,
-          qty: typeof c['qty'] === "number" ? c['qty'] : 1,
+          unit: typeof c["unit_cost"] === "number" ? c["unit_cost"] : 0.1,
+          qty: typeof c["qty"] === "number" ? c["qty"] : 1,
           sym,
-          desc: String(c['description'] || ""),
-          reasoning: String(c['justification'] || ""),
-          specs: Array.isArray(c['specs']) ? (c['specs'] as Array<[string, string]>) : [],
-          datasheet: String(c['datasheet_url'] || ""),
+          desc: String(c["description"] || ""),
+          reasoning: String(c["justification"] || ""),
+          specs: Array.isArray(c["specs"]) ? (c["specs"] as Array<[string, string]>) : [],
+          datasheet: String(c["datasheet_url"] || ""),
           sx: 40 + (idx % 4) * 140,
           sy: 40 + Math.floor(idx / 4) * 110,
           sw: geo.w,
@@ -734,7 +744,7 @@ function applyDesignState(ds: Record<string, unknown>): Partial<DesignState> {
   }
 
   // GLB URL
-  let glbUrl = (ds['glb_url'] as string) || null;
+  let glbUrl = (ds["glb_url"] as string) || null;
   // Rewrite old hardcoded URLs and prepend API_BASE to relative URLs
   if (glbUrl) {
     glbUrl = glbUrl.trim();
@@ -763,24 +773,23 @@ function applyDesignState(ds: Record<string, unknown>): Partial<DesignState> {
     blockDiagramStatus === "error" ? "Architecture data missing after stage completion" : null;
 
   // Netlist
-  const netlist = (ds['netlist'] as NetlistData) || null;
+  const netlist = (ds["netlist"] as NetlistData) || null;
 
   // Board dimensions from layout or fallback
   const board = layout
     ? { w: layout.board_w_mm, h: layout.board_h_mm }
-    : (ds['board'] as { w: number; h: number }) || { w: 60, h: 45 };
+    : (ds["board"] as { w: number; h: number }) || { w: 60, h: 45 };
 
   // Checks from backend verification
-  const checks = (ds['checks'] as Check[]) || [];
-  const confidence = (ds['confidence'] as number) || 0;
-  const drcNote = (ds['drc_note'] as string) || null;
+  const checks = (ds["checks"] as Check[]) || [];
+  const confidence = (ds["confidence"] as number) || 0;
+  const drcNote = (ds["drc_note"] as string) || null;
 
-  const isDone = currentStage === "done" || (ds['status'] as string) === "done";
-  const reqs = ds['requirements'] as
-    | { microcontroller?: string; requirements?: string[]; raw_prompt?: string }
-    | undefined;
+  const isDone = currentStage === "done" || (ds["status"] as string) === "done";
+  const reqs = ds["requirements"] as
+    { microcontroller?: string; requirements?: string[]; raw_prompt?: string } | undefined;
   const derivedTitle =
-    (ds['name'] as string) ||
+    (ds["name"] as string) ||
     (reqs?.microcontroller ? `${reqs.microcontroller} Design` : "") ||
     state.meta.title;
 
@@ -788,18 +797,19 @@ function applyDesignState(ds: Record<string, unknown>): Partial<DesignState> {
     meta: {
       ...state.meta,
       title: derivedTitle || state.meta.title,
-      prompt: (ds['prompt'] as string) || reqs?.raw_prompt || state.meta.prompt,
+      prompt: (ds["prompt"] as string) || reqs?.raw_prompt || state.meta.prompt,
       requirements: Array.isArray(reqs?.requirements) ? reqs.requirements : state.meta.requirements,
     },
     gen: {
       ...state.gen,
       stages: state.gen.stages.map((s) => ({
         ...s,
-        status: isDone || stagesDone.includes(s.id)
-          ? ("done" as const)
-          : s.id === currentStage
-            ? ("active" as const)
-            : ("pending" as const),
+        status:
+          isDone || stagesDone.includes(s.id)
+            ? ("done" as const)
+            : s.id === currentStage
+              ? ("active" as const)
+              : ("pending" as const),
       })),
     },
     parts,
@@ -856,10 +866,7 @@ export function stopGeneration() {
     schematicStatus: state.schematicStatus === "loading" ? "idle" : state.schematicStatus,
     pcbLayoutStatus: state.pcbLayoutStatus === "loading" ? "idle" : state.pcbLayoutStatus,
     threeDStatus: state.threeDStatus === "loading" ? "idle" : state.threeDStatus,
-    meta:
-      state.meta.title === "Generating…"
-        ? { ...state.meta, title: "Stopped" }
-        : state.meta,
+    meta: state.meta.title === "Generating…" ? { ...state.meta, title: "Stopped" } : state.meta,
   });
   pushChat("system", "Generation stopped by user.");
 }
@@ -978,9 +985,19 @@ export async function runGeneration(prompt: string, projectId?: string) {
     }
 
     // 2. The endpoint queues the pipeline in the backend and returns immediately.
+    // Attach the signed-in Supabase user ID when available so projects save to their account.
+    let activeUserId = "dev-user";
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      if (sessionData.session?.user?.id) {
+        activeUserId = sessionData.session.user.id;
+      }
+    } catch {
+      // Fallback to dev-user when no auth session is active
+    }
     await apiPost<{ design_state?: Record<string, unknown> }>(
       `/projects/${targetProjectId}/generate`,
-      { prompt, user_id: "dev-user" },
+      { prompt, user_id: activeUserId },
     );
 
     let finalStatus = "generating";
@@ -997,7 +1014,8 @@ export async function runGeneration(prompt: string, projectId?: string) {
           return;
         }
         if (performance.now() - started >= GENERATE_TIMEOUT_MS) {
-          generationError = "The backend did not finish within five minutes. Check its logs and try again.";
+          generationError =
+            "The backend did not finish within five minutes. Check its logs and try again.";
           clearInterval(pollTick);
           resolve();
           return;
@@ -1014,7 +1032,7 @@ export async function runGeneration(prompt: string, projectId?: string) {
             set(patch);
           }
           if (proj.status === "failed") {
-            const lastError = proj.design_state?.['last_error'];
+            const lastError = proj.design_state?.["last_error"];
             generationError =
               typeof lastError === "string" && lastError.trim()
                 ? lastError
@@ -1029,7 +1047,9 @@ export async function runGeneration(prompt: string, projectId?: string) {
           consecutivePollFailures += 1;
           if (consecutivePollFailures >= 5) {
             generationError =
-              err instanceof Error ? err.message : "Unable to read project progress from the backend.";
+              err instanceof Error
+                ? err.message
+                : "Unable to read project progress from the backend.";
             clearInterval(pollTick);
             resolve();
           }
@@ -1044,7 +1064,7 @@ export async function runGeneration(prompt: string, projectId?: string) {
 
     if (finalStatus === "failed") {
       const errMsg =
-        (latestDesignState?.['last_error'] as string) ||
+        (latestDesignState?.["last_error"] as string) ||
         "PCB generation pipeline failed on the server.";
       throw new Error(errMsg);
     }
@@ -1160,7 +1180,7 @@ export async function loadProject(projectId: string, force = false) {
             .slice(0, 24),
           summary: "",
           prompt: proj.prompt || "",
-          layers: (patch.layout?.layers === 4 ? 4 : 2),
+          layers: patch.layout?.layers === 4 ? 4 : 2,
           requirements: [],
         },
       });

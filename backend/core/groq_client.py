@@ -21,12 +21,11 @@ logger = logging.getLogger(__name__)
 _groq_client = None
 _active_model: str | None = None
 
-# Ordered fallback list — best first (verified live models as of Aug 2026)
+# Ordered fallback list — verified live Groq models
 _FALLBACK_MODELS = [
-    "qwen/qwen3.6-27b",          # Best available for structured JSON (no 413 issues)
-    "groq/compound",             # Groq compound model
-    "groq/compound-mini",        # Lightweight fallback
-    "openai/gpt-oss-120b",       # Large model (may hit 413 on big prompts)
+    "qwen/qwen3.8-27b",          # Fast & strong for structured JSON
+    "openai/gpt-oss-120b",       # Large reasoning model (verified live)
+    "openai/gpt-oss-20b",        # Lightweight fast fallback
 ]
 
 
@@ -35,7 +34,7 @@ def _client():
     if _groq_client is None:
         from groq import Groq  # type: ignore
         from core.config import settings
-        key = settings.groq_api_key or os.environ.get("GROQ_API_KEY", "")
+        key = (settings.groq_api_key or os.environ.get("GROQ_API_KEY", "")).strip()
         if not key:
             raise RuntimeError("GROQ_API_KEY is not set. Add it to backend/.env")
         _groq_client = Groq(api_key=key)

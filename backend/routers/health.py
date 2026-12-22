@@ -14,6 +14,7 @@ def health_check():
     error = None
     gemini_key = (settings.gemini_api_key or os.environ.get("GEMINI_API_KEY", "")).strip()
     groq_key = (settings.groq_api_key or os.environ.get("GROQ_API_KEY", "")).strip()
+    meta_key = (settings.meta_api_key or os.environ.get("META_API_KEY", "")).strip()
 
     try:
         if gemini_key:
@@ -26,8 +27,13 @@ def health_check():
             provider = "groq"
             model_name = active_model_name()
             llm_connected = True
+        elif meta_key:
+            from core.meta_client import active_model_name
+            provider = "meta"
+            model_name = active_model_name()
+            llm_connected = True
         else:
-            error = "No LLM API key configured. Set GEMINI_API_KEY or GROQ_API_KEY in backend/.env"
+            error = "No LLM API key configured. Set GEMINI_API_KEY, GROQ_API_KEY, or META_API_KEY in backend/.env"
     except Exception as e:
         error = str(e)
 
@@ -41,6 +47,7 @@ def health_check():
         "llm_connected": llm_connected,
         "gemini_connected": bool(gemini_key),
         "groq_connected": bool(groq_key),
+        "meta_connected": bool(meta_key),
         "supabase_configured": supabase_configured,
         "model": model_name,
         "error": error,

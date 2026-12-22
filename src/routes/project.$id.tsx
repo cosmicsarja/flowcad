@@ -26,6 +26,7 @@ import {
 import { Group, Panel, Separator } from "react-resizable-panels";
 import { Logo } from "@/components/flowcad/Logo";
 import { ThemeToggle } from "@/components/flowcad/ThemeToggle";
+import { AccountMenu } from "@/components/flowcad/AccountMenu";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { PipelineStepper } from "@/components/flowcad/PipelineStepper";
@@ -245,6 +246,7 @@ function Workspace() {
         <StatusBadge status={headerStatus} className="hidden md:inline-flex" />
         <div className="ml-auto flex items-center gap-1 sm:gap-1.5">
           <ThemeToggle />
+          <AccountMenu compact />
           <Button
             variant="ghost"
             size="sm"
