@@ -8,7 +8,7 @@ import logging
 from pathlib import Path
 
 from dotenv import load_dotenv
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 # ── Load .env ────────────────────────────────────────────────────────────────
@@ -79,7 +79,9 @@ app.add_middleware(
 )
 
 # ── Routers ───────────────────────────────────────────────────────────────────
+from core.auth import require_team_member
 from routers.health import router as health_router
+from routers.team_auth import router as team_auth_router
 # Per-stage routers
 from routers.requirements import router as req_router
 from routers.architecture import router as arch_router
@@ -96,22 +98,27 @@ from routers.models3d import router as models3d_router
 # Backward-compat: full pipeline chained endpoint
 from routers.pipeline import router as pipeline_router
 
+# Public routes (health check + static public KiCad 3D geometry)
 app.include_router(health_router)
-# Per-stage (Stage 1–9)
-app.include_router(req_router)
-app.include_router(arch_router)
-app.include_router(comp_router)
-app.include_router(schematic_router)
-app.include_router(pcb_router)
-app.include_router(placement_router)
-app.include_router(verify_router)
-app.include_router(export_router)
-app.include_router(edit_router)
-# Orchestration
-app.include_router(projects_router)
 app.include_router(models3d_router)
+# Authenticated pre-code routes (/auth/status, /auth/verify-team-code)
+app.include_router(team_auth_router)
+
+# Private teammate-only routes (valid Supabase JWT + verified TEAM_ACCESS_CODE required!)
+_team_guard = [Depends(require_team_member)]
+app.include_router(req_router, dependencies=_team_guard)
+app.include_router(arch_router, dependencies=_team_guard)
+app.include_router(comp_router, dependencies=_team_guard)
+app.include_router(schematic_router, dependencies=_team_guard)
+app.include_router(pcb_router, dependencies=_team_guard)
+app.include_router(placement_router, dependencies=_team_guard)
+app.include_router(verify_router, dependencies=_team_guard)
+app.include_router(export_router, dependencies=_team_guard)
+app.include_router(edit_router, dependencies=_team_guard)
+# Orchestration
+app.include_router(projects_router, dependencies=_team_guard)
 # Legacy chain endpoint
-app.include_router(pipeline_router)
+app.include_router(pipeline_router, dependencies=_team_guard)
 
 
 @app.on_event("startup")

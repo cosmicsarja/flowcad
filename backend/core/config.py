@@ -47,10 +47,12 @@ class Settings(BaseSettings):
             or self.supabase_publishable_key
         )
 
-    # ── Usage limits ────────────────────────────────────────────────────────
+    # ── Usage limits & private team access gate ─────────────────────────────
     free_tier_monthly_limit: int = 5
     # Used when testing without Supabase Auth — set in .env for dev
     dev_user_id: str = ""
+    # Required secret code teammates enter after signup (set in backend/.env & Render env vars; never hardcode!)
+    team_access_code: str = ""
 
     # ── KiCad ──────────────────────────────────────────────────────────────
     kicad_cli_path: str = "kicad-cli"

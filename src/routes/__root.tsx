@@ -15,6 +15,7 @@ import { reportLovableError } from "../lib/lovable-error-reporting";
 import { Logo } from "@/components/flowcad/Logo";
 import { AuthProvider } from "@/lib/auth-context";
 import { AuthModal } from "@/components/flowcad/AuthModal";
+import { TeamAccessGate } from "@/components/flowcad/TeamAccessGate";
 
 function NotFoundComponent() {
   return (
@@ -153,8 +154,10 @@ function RootComponent() {
   return (
     <QueryClientProvider client={queryClient}>
       <AuthProvider>
-        {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
-        <Outlet />
+        <TeamAccessGate>
+          {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
+          <Outlet />
+        </TeamAccessGate>
         <AuthModal />
       </AuthProvider>
     </QueryClientProvider>

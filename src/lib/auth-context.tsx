@@ -9,6 +9,7 @@ import {
 } from "react";
 import type { Session, User } from "@supabase/supabase-js";
 import { supabase } from "@/integrations/supabase/client";
+import { apiGet, apiPost } from "@/lib/api";
 
 export type AuthModalMode = "signin" | "signup" | "forgot" | "update-password";
 
@@ -31,6 +32,8 @@ interface AuthContextValue {
   user: User | null;
   profile: UserProfile | null;
   loading: boolean;
+  teamVerified: boolean;
+  teamChecking: boolean;
   isRecovery: boolean;
   modalOpen: boolean;
   modalMode: AuthModalMode;
@@ -43,6 +46,7 @@ interface AuthContextValue {
   requestPasswordReset: (email: string) => Promise<AuthResult>;
   updatePassword: (newPassword: string) => Promise<AuthResult>;
   resendConfirmation: (email: string) => Promise<AuthResult>;
+  verifyTeamCode: (code: string) => Promise<AuthResult>;
   refreshProfile: () => Promise<void>;
 }
 
@@ -83,11 +87,47 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
+  const [teamVerified, setTeamVerified] = useState(false);
+  const [teamChecking, setTeamChecking] = useState(false);
   const [isRecovery, setIsRecovery] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [modalMode, setModalMode] = useState<AuthModalMode>("signin");
 
   const user = session?.user ?? null;
+
+  const syncTeamStatus = useCallback(async (activeSession: Session | null) => {
+    const activeUser = activeSession?.user ?? null;
+    if (!activeUser) {
+      setTeamVerified(false);
+      setTeamChecking(false);
+      return;
+    }
+    const jwtVerified = activeUser.app_metadata?.["team_verified"] === true;
+    if (jwtVerified) {
+      setTeamVerified(true);
+      setTeamChecking(false);
+      return;
+    }
+    // Check live backend status in case the cached JWT hasn't refreshed yet
+    setTeamChecking(true);
+    try {
+      const status = await apiGet<{ team_verified?: boolean }>("/auth/status");
+      if (status.team_verified === true) {
+        setTeamVerified(true);
+        try {
+          await supabase.auth.refreshSession();
+        } catch {
+          // Non-fatal; verified flag is already confirmed server-side
+        }
+      } else {
+        setTeamVerified(false);
+      }
+    } catch {
+      setTeamVerified(false);
+    } finally {
+      setTeamChecking(false);
+    }
+  }, []);
 
   const fetchProfile = useCallback(async (u: User | null) => {
     if (!u) {
@@ -150,12 +190,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
         if (event === "SIGNED_OUT") {
           setProfile(null);
+          setTeamVerified(false);
+          setTeamChecking(false);
           setIsRecovery(false);
           return;
         }
-        // Defer profile query to avoid calling Supabase inside the auth state callback directly
+        // Defer profile + team check to avoid calling Supabase inside the auth state callback directly
         window.setTimeout(() => {
-          if (active) void fetchProfile(nextSession?.user ?? null);
+          if (active) {
+            void fetchProfile(nextSession?.user ?? null);
+            void syncTeamStatus(nextSession);
+          }
         }, 0);
       });
       subscription = data.subscription;
@@ -167,6 +212,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           setSession(sessionData.session);
           setLoading(false);
           void fetchProfile(sessionData.session?.user ?? null);
+          void syncTeamStatus(sessionData.session);
         })
         .catch(() => {
           if (active) setLoading(false);
@@ -183,7 +229,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       active = false;
       subscription?.unsubscribe();
     };
-  }, [fetchProfile]);
+  }, [fetchProfile, syncTeamStatus]);
 
   const openAuthModal = useCallback((mode: AuthModalMode = "signin") => {
     setModalMode(mode);
@@ -244,6 +290,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     setSession(null);
     setProfile(null);
+    setTeamVerified(false);
+    setTeamChecking(false);
     setIsRecovery(false);
   }, []);
 
@@ -287,6 +335,33 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const verifyTeamCode = useCallback(async (code: string): Promise<AuthResult> => {
+    const trimmed = code.trim();
+    if (!trimmed) return { error: "Please enter the secret team code." };
+    try {
+      const res = await apiPost<{ ok?: boolean; team_verified?: boolean }>(
+        "/auth/verify-team-code",
+        { code: trimmed },
+      );
+      if (res.team_verified) {
+        setTeamVerified(true);
+        try {
+          const { data } = await supabase.auth.refreshSession();
+          if (data.session) setSession(data.session);
+        } catch {
+          // Server already updated app_metadata.team_verified
+        }
+        return { error: null };
+      }
+      return { error: "Incorrect secret code. Please try again." };
+    } catch (err) {
+      const raw = err instanceof Error ? err.message : String(err);
+      // Unwrap FastAPI {"detail": "..."} messages when present
+      const detailMatch = raw.match(/"detail"\s*:\s*"([^"]+)"/);
+      return { error: detailMatch?.[1] ?? raw };
+    }
+  }, []);
+
   const refreshProfile = useCallback(async () => {
     await fetchProfile(session?.user ?? null);
   }, [fetchProfile, session]);
@@ -297,6 +372,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       user,
       profile,
       loading,
+      teamVerified,
+      teamChecking,
       isRecovery,
       modalOpen,
       modalMode,
@@ -309,6 +386,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       requestPasswordReset,
       updatePassword,
       resendConfirmation,
+      verifyTeamCode,
       refreshProfile,
     }),
     [
@@ -316,6 +394,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       user,
       profile,
       loading,
+      teamVerified,
+      teamChecking,
       isRecovery,
       modalOpen,
       modalMode,
@@ -327,6 +407,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       requestPasswordReset,
       updatePassword,
       resendConfirmation,
+      verifyTeamCode,
       refreshProfile,
     ],
   );

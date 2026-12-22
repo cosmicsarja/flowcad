@@ -30,6 +30,7 @@ import {
 import { CanvasBtn } from "./CadCanvas";
 import { selectPart, useDesign, type Part } from "@/lib/design-store";
 import { API_BASE } from "@/lib/api";
+import { supabase } from "@/integrations/supabase/client";
 import { loadStepFile, loadStepModel } from "@/lib/step-loader";
 import type { LayoutData, PlacedComponent } from "@/lib/layout-types";
 import {
@@ -1571,340 +1572,353 @@ export function ThreeDView() {
       stepTokenRef.current++; // cancel any in-flight STEP swaps from the previous board
 
       const loader = new GLTFLoader();
-      loader.load(
-        url,
-        (gltf) => {
-          // Discard stale async load callbacks (prevents TWO overlapping PCBs/components in the scene!)
-          if (glbTokenRef.current !== myGlbToken || !sceneRef.current || !matsRef.current) return;
-          if (modelRef.current) {
-            sceneRef.current.remove(modelRef.current);
-            modelRef.current = null;
+      void supabase.auth
+        .getSession()
+        .then(({ data }) => data.session?.access_token ?? null)
+        .catch(() => null)
+        .then((token) => {
+          if (glbTokenRef.current !== myGlbToken) return;
+          if (token) {
+            loader.setRequestHeader({ Authorization: `Bearer ${token}` });
           }
-          if (dimOverlayRef.current) {
-            sceneRef.current.remove(dimOverlayRef.current);
-            dimOverlayRef.current = null;
-          }
-          componentMapRef.current.clear();
-          specsMapRef.current.clear();
-          const model = gltf.scene;
-          model.scale.set(1000, 1000, 1000);
-          model.updateMatrixWorld(true);
-
-          const glbRefs = new Set<string>();
-          let hasGlbBoard = false;
-          model.traverse((child) => {
-            if (child instanceof THREE.Mesh) {
-              const nm = (child.name || "").toLowerCase();
-              if (
-                nm.includes("pcb") ||
-                nm.includes("board") ||
-                nm.includes("substrate") ||
-                nm.includes("soldermask")
-              ) {
-                hasGlbBoard = true;
+          loader.load(
+            url,
+            (gltf) => {
+              // Discard stale async load callbacks (prevents TWO overlapping PCBs/components in the scene!)
+              if (glbTokenRef.current !== myGlbToken || !sceneRef.current || !matsRef.current)
+                return;
+              if (modelRef.current) {
+                sceneRef.current.remove(modelRef.current);
+                modelRef.current = null;
               }
-            }
-            const hasMesh =
-              child instanceof THREE.Mesh || child.children.some((c) => c instanceof THREE.Mesh);
-            if (child.name && hasMesh) {
-              const clean = child.name.trim().toUpperCase();
-              if (
-                !clean.startsWith("=>") &&
-                !clean.includes("BOARD_") &&
-                !clean.includes("SCENE") &&
-                !clean.includes("ROOT")
-              ) {
-                glbRefs.add(clean);
+              if (dimOverlayRef.current) {
+                sceneRef.current.remove(dimOverlayRef.current);
+                dimOverlayRef.current = null;
               }
-            }
-          });
+              componentMapRef.current.clear();
+              specsMapRef.current.clear();
+              const model = gltf.scene;
+              model.scale.set(1000, 1000, 1000);
+              model.updateMatrixWorld(true);
 
-          let procMeta: { cornerRadiusMm: number; thicknessMm: number } | null = null;
-          if (!hasGlbBoard) {
-            const built = buildProceduralPcbSubstrate(
-              d.layout,
-              d.board,
-              d.parts,
-              mats,
-              solderMaskRef.current,
-              silkMetaRef.current,
-            );
-            model.add(built.group);
-            layerGroupsRef.current = built.layerGroups;
-            silkPlaneRef.current = built.silkPlane;
-            bottomSilkPlaneRef.current = built.bottomSilkPlane;
-            procMeta = {
-              cornerRadiusMm: built.cornerRadiusMm,
-              thicknessMm: built.thicknessMm,
-            };
-          }
-
-          const partsByRef = new Map<string, Part>();
-          for (const p of d.parts) partsByRef.set(p.ref.toUpperCase(), p);
-
-          const placements: PlacedComponent[] =
-            d.layout?.placement && d.layout.placement.length > 0
-              ? d.layout.placement
-              : d.parts.map((p) => ({
-                  ref: p.ref,
-                  name: p.name,
-                  footprint: p.pkg,
-                  x_mm: p.px / 9,
-                  y_mm: p.py / 9,
-                  w_mm: p.pw / 9,
-                  h_mm: p.ph / 9,
-                  layer: p.side === "bottom" ? "B.Cu" : "F.Cu",
-                  rotation: p.rotation ?? 0,
-                }));
-
-          let approx = 0;
-          const boardThkM = hasGlbBoard ? 0.0016 : 0.001;
-
-          for (const comp of placements) {
-            const refUp = comp.ref.toUpperCase();
-            const part = partsByRef.get(refUp);
-            const fromGlb = glbRefs.has(refUp);
-            const isRot90Comp = Math.abs(Math.round((comp.rotation || 0) / 90)) % 2 === 1;
-            const unrotComp: PlacedComponent = isRot90Comp
-              ? { ...comp, w_mm: comp.h_mm, h_mm: comp.w_mm }
-              : comp;
-            const spec = resolveComponentSpec(
-              unrotComp,
-              part,
-              fromGlb ? "glb_scene" : "parametric_ipc",
-            );
-            specsMapRef.current.set(comp.ref, spec);
-
-            if (!fromGlb) {
-              approx++;
-              const built = buildRealisticComponent(spec, mats);
-              const cx = hasGlbBoard ? comp.x_mm : comp.x_mm + (comp.w_mm || 0) / 2;
-              const cy = hasGlbBoard ? comp.y_mm : comp.y_mm + (comp.h_mm || 0) / 2;
-              const isBottom = comp.layer === "B.Cu";
-              const seatY = isBottom ? -0.00008 : boardThkM + 0.00008;
-
-              built.position.set(cx / 1000, seatY, cy / 1000);
-              built.rotation.y = (-comp.rotation * Math.PI) / 180;
-              if (isBottom) {
-                built.rotation.z = Math.PI;
-              }
-              built.userData["baseY"] = seatY;
-              built.userData["layer"] = comp.layer;
-              built.userData["pcbRef"] = comp.ref;
-              model.add(built);
-              componentMapRef.current.set(comp.ref, built);
-              glbRefs.add(refUp);
-            }
-          }
-
-          model.updateMatrixWorld(true);
-
-          const boardBox = new THREE.Box3();
-          let foundBoard = false;
-          model.traverse((child) => {
-            if (child instanceof THREE.Mesh) {
-              child.castShadow = true;
-              child.receiveShadow = true;
-              const nm = (child.name || "").toLowerCase();
-              if (
-                nm.includes("pcb") ||
-                nm.includes("board") ||
-                nm.includes("substrate") ||
-                nm.includes("soldermask")
-              ) {
-                boardBox.expandByObject(child);
-                foundBoard = true;
-              }
-            }
-          });
-          if (!foundBoard || boardBox.isEmpty()) boardBox.setFromObject(model);
-
-          const boardCenter = new THREE.Vector3();
-          boardBox.getCenter(boardCenter);
-          const boardSize = new THREE.Vector3();
-          boardBox.getSize(boardSize);
-          model.position.set(-boardCenter.x, -boardCenter.y, -boardCenter.z);
-
-          const trueW = d.layout?.board_w_mm || boardSize.x || d.board.w || 60;
-          const trueH = d.layout?.board_h_mm || boardSize.z || d.board.h || 45;
-          const trueThk =
-            procMeta?.thicknessMm ?? (boardSize.y > 0.4 && boardSize.y < 3.5 ? boardSize.y : 1.0);
-          const maxDim = Math.max(trueW, trueH, 20);
-
-          if (benchShadowRef.current) {
-            benchShadowRef.current.scale.set(trueW / 90, trueH / 90, 1);
-            benchShadowRef.current.position.y = -Math.max(4.5, maxDim * 0.12);
-          }
-
-          const nextDims = {
-            w: trueW,
-            h: trueH,
-            thickness: trueThk,
-            cornerRadius: procMeta?.cornerRadiusMm ?? 2.0,
-            layers: d.layout?.layers ?? d.meta.layers ?? 2,
-            maxDim,
-          };
-          boardDimsRef.current = nextDims;
-          setBoardDimensions(nextDims);
-          setComponentCount(placements.length);
-          setApproxCount(approx);
-          setStepLoadedCount(0);
-
-          applyMaterialTuning(solderMaskRef.current, model);
-          sceneRef.current.add(model);
-          modelRef.current = model;
-
-          // Progressive background swap: load official KiCad .step CAD models from backend!
-          const myStepToken = ++stepTokenRef.current;
-          if (API_BASE) {
-            let loadedSteps = 0;
-            const pendingSwaps = placements.filter((c) => componentMapRef.current.has(c.ref));
-            void (async () => {
-              for (const comp of pendingSwaps) {
-                if (stepTokenRef.current !== myStepToken || modelRef.current !== model) break;
-                try {
-                  const q = new URLSearchParams({
-                    footprint: comp.footprint || "",
-                    ref: comp.ref || "",
-                    name: comp.name || "",
-                  });
-                  const r = await fetch(`${API_BASE}/models3d/resolve?${q.toString()}`);
-                  if (!r.ok) continue;
-                  const meta = (await r.json()) as {
-                    found: boolean;
-                    url?: string;
-                    library?: string;
-                    model?: string;
-                    is_exact?: boolean;
-                  };
-                  if (!meta.found || !meta.url) continue;
-                  const stepGroup = await loadStepModel(`${API_BASE}${meta.url}`, comp.ref);
+              const glbRefs = new Set<string>();
+              let hasGlbBoard = false;
+              model.traverse((child) => {
+                if (child instanceof THREE.Mesh) {
+                  const nm = (child.name || "").toLowerCase();
                   if (
-                    !stepGroup ||
-                    stepTokenRef.current !== myStepToken ||
-                    modelRef.current !== model
+                    nm.includes("pcb") ||
+                    nm.includes("board") ||
+                    nm.includes("substrate") ||
+                    nm.includes("soldermask")
                   ) {
-                    continue;
+                    hasGlbBoard = true;
                   }
-                  const oldGrp = componentMapRef.current.get(comp.ref);
-                  if (!oldGrp) continue;
-
-                  // Un-swap courtyard bounds when component is rotated 90°/270° so the
-                  // unrotated STEP model fits its true local footprint axes (never squashed!).
-                  const isRot90 = Math.abs(Math.round((comp.rotation || 0) / 90)) % 2 === 1;
-                  const bboxWM = Math.max(0.0014, (comp.w_mm || 2.2) / 1000);
-                  const bboxLM = Math.max(0.0012, (comp.h_mm || 1.6) / 1000);
-                  const localTargetWM = isRot90 ? bboxLM : bboxWM;
-                  const localTargetLM = isRot90 ? bboxWM : bboxLM;
-
-                  const sBox = new THREE.Box3().setFromObject(stepGroup);
-                  if (!sBox.isEmpty()) {
-                    const sSize = new THREE.Vector3();
-                    sBox.getSize(sSize);
-                    const isExact = Boolean(meta.is_exact);
-                    // Exact official KiCad models render at authentic 1:1 mm scale!
-                    // Only gently clamp substitute models or runaway vertical heights.
-                    const footprintAllowance = isExact ? 1.18 : 0.96;
-                    const maxFootprintScale = Math.min(
-                      1.0,
-                      (localTargetWM * footprintAllowance) / Math.max(sSize.x, 1e-6),
-                      (localTargetLM * footprintAllowance) / Math.max(sSize.z, 1e-6),
-                    );
-                    const maxAboveBoardM = (maxDim < 40 ? 4.2 : maxDim < 65 ? 6.5 : 8.5) / 1000;
-                    const aboveBoardM = Math.max(0.0002, sBox.max.y);
-                    const maxHeightScale = Math.min(1.0, maxAboveBoardM / aboveBoardM);
-                    const fitScale = isExact
-                      ? Math.min(1.0, maxHeightScale)
-                      : Math.min(maxFootprintScale, maxHeightScale);
-
-                    if (fitScale < 0.999) {
-                      stepGroup.scale.setScalar(fitScale);
-                      stepGroup.updateMatrixWorld(true);
-                    }
-                    // For SMD parts (non-THT datum), guarantee exact flush Y=0 pad contact
-                    if (!stepGroup.userData["isThtDatum"]) {
-                      const reBox = new THREE.Box3().setFromObject(stepGroup);
-                      if (!reBox.isEmpty() && Math.abs(reBox.min.y) > 1e-6) {
-                        const invScale = 1 / Math.max(fitScale, 1e-6);
-                        stepGroup.children.forEach((ch) => {
-                          ch.position.y -= reBox.min.y * invScale;
-                        });
-                      }
-                    }
+                }
+                const hasMesh =
+                  child instanceof THREE.Mesh ||
+                  child.children.some((c) => c instanceof THREE.Mesh);
+                if (child.name && hasMesh) {
+                  const clean = child.name.trim().toUpperCase();
+                  if (
+                    !clean.startsWith("=>") &&
+                    !clean.includes("BOARD_") &&
+                    !clean.includes("SCENE") &&
+                    !clean.includes("ROOT")
+                  ) {
+                    glbRefs.add(clean);
                   }
+                }
+              });
 
-                  stepGroup.name = comp.ref;
-                  stepGroup.userData["pcbRef"] = comp.ref;
-                  stepGroup.userData["layer"] = oldGrp.userData["layer"];
-                  stepGroup.userData["baseY"] = oldGrp.userData["baseY"];
-                  stepGroup.position.copy(oldGrp.position);
-                  stepGroup.rotation.copy(oldGrp.rotation);
-                  stepGroup.visible = oldGrp.visible;
+              let procMeta: { cornerRadiusMm: number; thicknessMm: number } | null = null;
+              if (!hasGlbBoard) {
+                const built = buildProceduralPcbSubstrate(
+                  d.layout,
+                  d.board,
+                  d.parts,
+                  mats,
+                  solderMaskRef.current,
+                  silkMetaRef.current,
+                );
+                model.add(built.group);
+                layerGroupsRef.current = built.layerGroups;
+                silkPlaneRef.current = built.silkPlane;
+                bottomSilkPlaneRef.current = built.bottomSilkPlane;
+                procMeta = {
+                  cornerRadiusMm: built.cornerRadiusMm,
+                  thicknessMm: built.thicknessMm,
+                };
+              }
 
-                  model.remove(oldGrp);
-                  model.add(stepGroup);
-                  componentMapRef.current.set(comp.ref, stepGroup);
+              const partsByRef = new Map<string, Part>();
+              for (const p of d.parts) partsByRef.set(p.ref.toUpperCase(), p);
 
-                  const prevSpec = specsMapRef.current.get(comp.ref);
-                  if (prevSpec) {
-                    const updatedSpec: ComponentModelSpec = {
-                      ...prevSpec,
-                      modelSource: "kicad_step",
-                      isApproximation: false,
-                      sourceNote: `Official KiCad STEP: ${meta.library}/${meta.model}.step`,
-                    };
-                    specsMapRef.current.set(comp.ref, updatedSpec);
-                    setSelectedSpec((curr) => (curr?.ref === comp.ref ? updatedSpec : curr));
+              const placements: PlacedComponent[] =
+                d.layout?.placement && d.layout.placement.length > 0
+                  ? d.layout.placement
+                  : d.parts.map((p) => ({
+                      ref: p.ref,
+                      name: p.name,
+                      footprint: p.pkg,
+                      x_mm: p.px / 9,
+                      y_mm: p.py / 9,
+                      w_mm: p.pw / 9,
+                      h_mm: p.ph / 9,
+                      layer: p.side === "bottom" ? "B.Cu" : "F.Cu",
+                      rotation: p.rotation ?? 0,
+                    }));
+
+              let approx = 0;
+              const boardThkM = hasGlbBoard ? 0.0016 : 0.001;
+
+              for (const comp of placements) {
+                const refUp = comp.ref.toUpperCase();
+                const part = partsByRef.get(refUp);
+                const fromGlb = glbRefs.has(refUp);
+                const isRot90Comp = Math.abs(Math.round((comp.rotation || 0) / 90)) % 2 === 1;
+                const unrotComp: PlacedComponent = isRot90Comp
+                  ? { ...comp, w_mm: comp.h_mm, h_mm: comp.w_mm }
+                  : comp;
+                const spec = resolveComponentSpec(
+                  unrotComp,
+                  part,
+                  fromGlb ? "glb_scene" : "parametric_ipc",
+                );
+                specsMapRef.current.set(comp.ref, spec);
+
+                if (!fromGlb) {
+                  approx++;
+                  const built = buildRealisticComponent(spec, mats);
+                  const cx = hasGlbBoard ? comp.x_mm : comp.x_mm + (comp.w_mm || 0) / 2;
+                  const cy = hasGlbBoard ? comp.y_mm : comp.y_mm + (comp.h_mm || 0) / 2;
+                  const isBottom = comp.layer === "B.Cu";
+                  const seatY = isBottom ? -0.00008 : boardThkM + 0.00008;
+
+                  built.position.set(cx / 1000, seatY, cy / 1000);
+                  built.rotation.y = (-comp.rotation * Math.PI) / 180;
+                  if (isBottom) {
+                    built.rotation.z = Math.PI;
                   }
-                  loadedSteps++;
-                  setStepLoadedCount(loadedSteps);
-                  setApproxCount((prev) => Math.max(0, prev - 1));
-                } catch {
-                  // Keep crisp parametric fallback for this component if STEP fails
+                  built.userData["baseY"] = seatY;
+                  built.userData["layer"] = comp.layer;
+                  built.userData["pcbRef"] = comp.ref;
+                  model.add(built);
+                  componentMapRef.current.set(comp.ref, built);
+                  glbRefs.add(refUp);
                 }
               }
-            })();
-          }
 
-          const isDark = document.documentElement.classList.contains("dark");
-          const dimOverlay = buildDimensionOverlay(trueW, trueH, trueThk, isDark);
-          dimOverlay.visible = showDimensionsRef.current;
-          sceneRef.current.add(dimOverlay);
-          dimOverlayRef.current = dimOverlay;
+              model.updateMatrixWorld(true);
 
-          const cam = cameraRef.current;
-          const ctrl = controlsRef.current;
-          if (cam && ctrl) {
-            const fovRad = (cam.fov * Math.PI) / 180;
-            const dist = (maxDim / (2 * Math.tan(fovRad / 2))) * 1.56;
-            cam.up.set(0, 1, 0);
-            cam.position.set(dist * 0.7, dist * 0.9, dist * 0.72);
-            cam.lookAt(0, 0, 0);
-            ctrl.target.set(0, 0, 0);
-            ctrl.minDistance = maxDim * 0.15;
-            ctrl.maxDistance = maxDim * 8.0;
-            ctrl.update();
-          }
+              const boardBox = new THREE.Box3();
+              let foundBoard = false;
+              model.traverse((child) => {
+                if (child instanceof THREE.Mesh) {
+                  child.castShadow = true;
+                  child.receiveShadow = true;
+                  const nm = (child.name || "").toLowerCase();
+                  if (
+                    nm.includes("pcb") ||
+                    nm.includes("board") ||
+                    nm.includes("substrate") ||
+                    nm.includes("soldermask")
+                  ) {
+                    boardBox.expandByObject(child);
+                    foundBoard = true;
+                  }
+                }
+              });
+              if (!foundBoard || boardBox.isEmpty()) boardBox.setFromObject(model);
 
-          setExplode(0);
-          setLoadState("ready");
-        },
-        (progress) => {
-          if (glbTokenRef.current !== myGlbToken) return;
-          if (progress.total > 0) {
-            setLoadMessage(
-              `Loading 3D PCB · ${Math.round((progress.loaded / progress.total) * 100)}%`,
-            );
-          }
-        },
-        () => {
-          if (glbTokenRef.current !== myGlbToken) return;
-          setLoadState("error");
-          setLoadError(
-            "Could not load 3D PCB model. The GLB file may still be generating or unreachable.",
+              const boardCenter = new THREE.Vector3();
+              boardBox.getCenter(boardCenter);
+              const boardSize = new THREE.Vector3();
+              boardBox.getSize(boardSize);
+              model.position.set(-boardCenter.x, -boardCenter.y, -boardCenter.z);
+
+              const trueW = d.layout?.board_w_mm || boardSize.x || d.board.w || 60;
+              const trueH = d.layout?.board_h_mm || boardSize.z || d.board.h || 45;
+              const trueThk =
+                procMeta?.thicknessMm ??
+                (boardSize.y > 0.4 && boardSize.y < 3.5 ? boardSize.y : 1.0);
+              const maxDim = Math.max(trueW, trueH, 20);
+
+              if (benchShadowRef.current) {
+                benchShadowRef.current.scale.set(trueW / 90, trueH / 90, 1);
+                benchShadowRef.current.position.y = -Math.max(4.5, maxDim * 0.12);
+              }
+
+              const nextDims = {
+                w: trueW,
+                h: trueH,
+                thickness: trueThk,
+                cornerRadius: procMeta?.cornerRadiusMm ?? 2.0,
+                layers: d.layout?.layers ?? d.meta.layers ?? 2,
+                maxDim,
+              };
+              boardDimsRef.current = nextDims;
+              setBoardDimensions(nextDims);
+              setComponentCount(placements.length);
+              setApproxCount(approx);
+              setStepLoadedCount(0);
+
+              applyMaterialTuning(solderMaskRef.current, model);
+              sceneRef.current.add(model);
+              modelRef.current = model;
+
+              // Progressive background swap: load official KiCad .step CAD models from backend!
+              const myStepToken = ++stepTokenRef.current;
+              if (API_BASE) {
+                let loadedSteps = 0;
+                const pendingSwaps = placements.filter((c) => componentMapRef.current.has(c.ref));
+                void (async () => {
+                  for (const comp of pendingSwaps) {
+                    if (stepTokenRef.current !== myStepToken || modelRef.current !== model) break;
+                    try {
+                      const q = new URLSearchParams({
+                        footprint: comp.footprint || "",
+                        ref: comp.ref || "",
+                        name: comp.name || "",
+                      });
+                      const r = await fetch(`${API_BASE}/models3d/resolve?${q.toString()}`);
+                      if (!r.ok) continue;
+                      const meta = (await r.json()) as {
+                        found: boolean;
+                        url?: string;
+                        library?: string;
+                        model?: string;
+                        is_exact?: boolean;
+                      };
+                      if (!meta.found || !meta.url) continue;
+                      const stepGroup = await loadStepModel(`${API_BASE}${meta.url}`, comp.ref);
+                      if (
+                        !stepGroup ||
+                        stepTokenRef.current !== myStepToken ||
+                        modelRef.current !== model
+                      ) {
+                        continue;
+                      }
+                      const oldGrp = componentMapRef.current.get(comp.ref);
+                      if (!oldGrp) continue;
+
+                      // Un-swap courtyard bounds when component is rotated 90°/270° so the
+                      // unrotated STEP model fits its true local footprint axes (never squashed!).
+                      const isRot90 = Math.abs(Math.round((comp.rotation || 0) / 90)) % 2 === 1;
+                      const bboxWM = Math.max(0.0014, (comp.w_mm || 2.2) / 1000);
+                      const bboxLM = Math.max(0.0012, (comp.h_mm || 1.6) / 1000);
+                      const localTargetWM = isRot90 ? bboxLM : bboxWM;
+                      const localTargetLM = isRot90 ? bboxWM : bboxLM;
+
+                      const sBox = new THREE.Box3().setFromObject(stepGroup);
+                      if (!sBox.isEmpty()) {
+                        const sSize = new THREE.Vector3();
+                        sBox.getSize(sSize);
+                        const isExact = Boolean(meta.is_exact);
+                        // Exact official KiCad models render at authentic 1:1 mm scale!
+                        // Only gently clamp substitute models or runaway vertical heights.
+                        const footprintAllowance = isExact ? 1.18 : 0.96;
+                        const maxFootprintScale = Math.min(
+                          1.0,
+                          (localTargetWM * footprintAllowance) / Math.max(sSize.x, 1e-6),
+                          (localTargetLM * footprintAllowance) / Math.max(sSize.z, 1e-6),
+                        );
+                        const maxAboveBoardM = (maxDim < 40 ? 4.2 : maxDim < 65 ? 6.5 : 8.5) / 1000;
+                        const aboveBoardM = Math.max(0.0002, sBox.max.y);
+                        const maxHeightScale = Math.min(1.0, maxAboveBoardM / aboveBoardM);
+                        const fitScale = isExact
+                          ? Math.min(1.0, maxHeightScale)
+                          : Math.min(maxFootprintScale, maxHeightScale);
+
+                        if (fitScale < 0.999) {
+                          stepGroup.scale.setScalar(fitScale);
+                          stepGroup.updateMatrixWorld(true);
+                        }
+                        // For SMD parts (non-THT datum), guarantee exact flush Y=0 pad contact
+                        if (!stepGroup.userData["isThtDatum"]) {
+                          const reBox = new THREE.Box3().setFromObject(stepGroup);
+                          if (!reBox.isEmpty() && Math.abs(reBox.min.y) > 1e-6) {
+                            const invScale = 1 / Math.max(fitScale, 1e-6);
+                            stepGroup.children.forEach((ch) => {
+                              ch.position.y -= reBox.min.y * invScale;
+                            });
+                          }
+                        }
+                      }
+
+                      stepGroup.name = comp.ref;
+                      stepGroup.userData["pcbRef"] = comp.ref;
+                      stepGroup.userData["layer"] = oldGrp.userData["layer"];
+                      stepGroup.userData["baseY"] = oldGrp.userData["baseY"];
+                      stepGroup.position.copy(oldGrp.position);
+                      stepGroup.rotation.copy(oldGrp.rotation);
+                      stepGroup.visible = oldGrp.visible;
+
+                      model.remove(oldGrp);
+                      model.add(stepGroup);
+                      componentMapRef.current.set(comp.ref, stepGroup);
+
+                      const prevSpec = specsMapRef.current.get(comp.ref);
+                      if (prevSpec) {
+                        const updatedSpec: ComponentModelSpec = {
+                          ...prevSpec,
+                          modelSource: "kicad_step",
+                          isApproximation: false,
+                          sourceNote: `Official KiCad STEP: ${meta.library}/${meta.model}.step`,
+                        };
+                        specsMapRef.current.set(comp.ref, updatedSpec);
+                        setSelectedSpec((curr) => (curr?.ref === comp.ref ? updatedSpec : curr));
+                      }
+                      loadedSteps++;
+                      setStepLoadedCount(loadedSteps);
+                      setApproxCount((prev) => Math.max(0, prev - 1));
+                    } catch {
+                      // Keep crisp parametric fallback for this component if STEP fails
+                    }
+                  }
+                })();
+              }
+
+              const isDark = document.documentElement.classList.contains("dark");
+              const dimOverlay = buildDimensionOverlay(trueW, trueH, trueThk, isDark);
+              dimOverlay.visible = showDimensionsRef.current;
+              sceneRef.current.add(dimOverlay);
+              dimOverlayRef.current = dimOverlay;
+
+              const cam = cameraRef.current;
+              const ctrl = controlsRef.current;
+              if (cam && ctrl) {
+                const fovRad = (cam.fov * Math.PI) / 180;
+                const dist = (maxDim / (2 * Math.tan(fovRad / 2))) * 1.56;
+                cam.up.set(0, 1, 0);
+                cam.position.set(dist * 0.7, dist * 0.9, dist * 0.72);
+                cam.lookAt(0, 0, 0);
+                ctrl.target.set(0, 0, 0);
+                ctrl.minDistance = maxDim * 0.15;
+                ctrl.maxDistance = maxDim * 8.0;
+                ctrl.update();
+              }
+
+              setExplode(0);
+              setLoadState("ready");
+            },
+            (progress) => {
+              if (glbTokenRef.current !== myGlbToken) return;
+              if (progress.total > 0) {
+                setLoadMessage(
+                  `Loading 3D PCB · ${Math.round((progress.loaded / progress.total) * 100)}%`,
+                );
+              }
+            },
+            () => {
+              if (glbTokenRef.current !== myGlbToken) return;
+              setLoadState("error");
+              setLoadError(
+                "Could not load 3D PCB model. The GLB file may still be generating or unreachable.",
+              );
+            },
           );
-        },
-      );
+        });
     },
     [applyMaterialTuning, d.board, d.layout, d.meta.layers, d.parts],
   );

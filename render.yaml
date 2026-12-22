@@ -31,3 +31,5 @@ services:
         sync: false
       - key: SUPABASE_PUBLISHABLE_KEY
         sync: false
+      - key: TEAM_ACCESS_CODE
+        sync: false
