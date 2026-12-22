@@ -1,0 +1,33 @@
+services:
+  - type: web
+    name: flowcad-backend
+    runtime: docker
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    plan: free
+    envVars:
+      # Set INSTALL_KICAD=false on Render Free (512 MB RAM) for fast, reliable deploys.
+      # Upgrade to Starter/Standard and set INSTALL_KICAD=true for native kicad-cli + 3D STEP libs.
+      - key: INSTALL_KICAD
+        value: "false"
+      - key: WORK_DIR
+        value: /app/tmp
+      - key: CORS_ORIGINS
+        value: https://flowcadpcb.vercel.app
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.8-flash
+      - key: GROQ_API_KEY
+        sync: false
+      - key: META_API_KEY
+        sync: false
+      - key: META_MODEL
+        value: muse-spark-1.3
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: SUPABASE_PUBLISHABLE_KEY
+        sync: false

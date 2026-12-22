@@ -3,42 +3,48 @@ FROM ubuntu:22.04
 # Avoid tzdata interactive prompt during apt install
 ENV DEBIAN_FRONTEND=noninteractive
 
-# Install dependencies for adding PPA and KiCad
-RUN apt-get update && apt-get install -y \
-    software-properties-common \
-    wget \
-    git \
-    make \
-    python3-pip \
-    python3-venv \
-    && rm -rf /var/lib/apt/lists/*
+# INSTALL_KICAD=false (default) builds a small, fast image suitable for Render Free (512 MB RAM)
+# using FlowCAD's pure-Python placement, 2-layer A* autorouter, ERC/DRC, and 3D fallback engine.
+# Set INSTALL_KICAD=true on Render Starter/Standard+ (or Cloud Run/Railway) for native KiCad 8 + STEP libs.
+ARG INSTALL_KICAD=false
 
-# Add KiCad 8.0 PPA and install KiCad
-RUN add-apt-repository --yes ppa:kicad/kicad-8.0-releases \
-    && apt-get update \
-    && apt-get install -y --no-install-recommends \
-    kicad \
-    kicad-packages3d \
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        python3 \
+        python3-pip \
+    && if [ "$INSTALL_KICAD" = "true" ]; then \
+        apt-get install -y --no-install-recommends \
+            software-properties-common \
+            wget \
+            git \
+            make \
+        && add-apt-repository --yes ppa:kicad/kicad-8.0-releases \
+        && apt-get update \
+        && apt-get install -y --no-install-recommends \
+            kicad \
+            kicad-packages3d; \
+    fi \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
-# Copy dependencies
+# Copy dependencies first for better Docker layer caching
 COPY requirements.txt .
-
-# Install Python requirements
-# Using --break-system-packages because we are in a container where system python is meant for the app
 RUN pip3 install --no-cache-dir -r requirements.txt
 
-# Set up environment variables
+# Environment defaults for containerized Linux deployments
 ENV KICAD_CLI_PATH=kicad-cli
+ENV KICAD_3D_DIR=/usr/share/kicad/3dmodels
+ENV KICAD_FOOTPRINTS_DIR=/usr/share/kicad/footprints
 ENV WORK_DIR=/app/tmp
+ENV PYTHONUNBUFFERED=1
 
-# Copy the rest of the application
+# Copy backend source
 COPY . .
 
-# Expose port
+RUN mkdir -p /app/tmp
+
 EXPOSE 8000
 
-# Start the application (respects dynamic PORT on Render/Railway/Cloud Run)
+# Start FastAPI (respects dynamic PORT injected by Render/Railway/Cloud Run)
 CMD ["sh", "-c", "uvicorn main:app --host 0.0.0.0 --port ${PORT:-8000}"]

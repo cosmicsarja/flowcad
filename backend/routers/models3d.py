@@ -15,6 +15,7 @@ Endpoints:
 from __future__ import annotations
 
 import logging
+import os
 import re
 from pathlib import Path
 from typing import Optional
@@ -25,8 +26,35 @@ from fastapi.responses import FileResponse
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/models3d", tags=["3d-models"])
 
-_REPO_ROOT = (Path(__file__).resolve().parent.parent / "kicad_packages3d").resolve()
-_FP_ROOT = (Path(__file__).resolve().parent.parent / "kicad_footprints").resolve()
+_BACKEND_DIR = Path(__file__).resolve().parent.parent
+
+
+def _pick_existing_dir(env_key: str, candidates: list[Path]) -> Path:
+    override = os.environ.get(env_key, "").strip()
+    if override:
+        return Path(override).resolve()
+    for c in candidates:
+        if c.exists():
+            return c.resolve()
+    return candidates[0].resolve()
+
+
+_REPO_ROOT = _pick_existing_dir(
+    "KICAD_3D_DIR",
+    [
+        _BACKEND_DIR / "kicad_packages3d",
+        Path("/usr/share/kicad/3dmodels"),
+        Path("/Applications/KiCad/KiCad.app/Contents/SharedSupport/3dmodels"),
+    ],
+)
+_FP_ROOT = _pick_existing_dir(
+    "KICAD_FOOTPRINTS_DIR",
+    [
+        _BACKEND_DIR / "kicad_footprints",
+        Path("/usr/share/kicad/footprints"),
+        Path("/Applications/KiCad/KiCad.app/Contents/SharedSupport/footprints"),
+    ],
+)
 
 # Cached lookup maps — 3D STEP models
 _INDEX_LOADED = False
