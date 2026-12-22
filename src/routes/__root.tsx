@@ -119,7 +119,10 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
         rel: "stylesheet",
         href: appCss,
       },
-      { rel: "icon", href: "/favicon.svg", type: "image/svg+xml" },
+      { rel: "icon", href: "/flowcad-icon.svg?v=2", type: "image/svg+xml" },
+      { rel: "icon", href: "/flowcad-icon-32.png?v=2", type: "image/png", sizes: "32x32" },
+      { rel: "shortcut icon", href: "/favicon.ico?v=2", type: "image/x-icon" },
+      { rel: "apple-touch-icon", href: "/flowcad-icon-180.png?v=2", sizes: "180x180" },
     ],
   }),
 
