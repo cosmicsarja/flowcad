@@ -68,6 +68,9 @@ function friendlyAuthError(message: string): string {
   if (lower.includes("unable to validate email")) {
     return "Please enter a valid email address.";
   }
+  if (lower.includes("missing supabase environment variable")) {
+    return "Authentication is not configured on this deployment (set VITE_SUPABASE_URL in Vercel Environment Variables).";
+  }
   return message;
 }
 
@@ -135,42 +138,50 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let active = true;
+    let subscription: { unsubscribe: () => void } | null = null;
 
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((event, nextSession) => {
-      if (!active) return;
-      setSession(nextSession);
-      setLoading(false);
-      if (event === "PASSWORD_RECOVERY") {
-        setIsRecovery(true);
-      }
-      if (event === "SIGNED_OUT") {
-        setProfile(null);
-        setIsRecovery(false);
-        return;
-      }
-      // Defer profile query to avoid calling Supabase inside the auth state callback directly
-      window.setTimeout(() => {
-        if (active) void fetchProfile(nextSession?.user ?? null);
-      }, 0);
-    });
-
-    void supabase.auth
-      .getSession()
-      .then(({ data }) => {
+    try {
+      const { data } = supabase.auth.onAuthStateChange((event, nextSession) => {
         if (!active) return;
-        setSession(data.session);
+        setSession(nextSession);
         setLoading(false);
-        void fetchProfile(data.session?.user ?? null);
-      })
-      .catch(() => {
-        if (active) setLoading(false);
+        if (event === "PASSWORD_RECOVERY") {
+          setIsRecovery(true);
+        }
+        if (event === "SIGNED_OUT") {
+          setProfile(null);
+          setIsRecovery(false);
+          return;
+        }
+        // Defer profile query to avoid calling Supabase inside the auth state callback directly
+        window.setTimeout(() => {
+          if (active) void fetchProfile(nextSession?.user ?? null);
+        }, 0);
       });
+      subscription = data.subscription;
+
+      void supabase.auth
+        .getSession()
+        .then(({ data: sessionData }) => {
+          if (!active) return;
+          setSession(sessionData.session);
+          setLoading(false);
+          void fetchProfile(sessionData.session?.user ?? null);
+        })
+        .catch(() => {
+          if (active) setLoading(false);
+        });
+    } catch (err) {
+      console.warn(
+        "[auth] Supabase unavailable — continuing without auth:",
+        err instanceof Error ? err.message : err,
+      );
+      if (active) setLoading(false);
+    }
 
     return () => {
       active = false;
-      subscription.unsubscribe();
+      subscription?.unsubscribe();
     };
   }, [fetchProfile]);
 
@@ -184,72 +195,96 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const signIn = useCallback(async (email: string, password: string): Promise<AuthResult> => {
-    const { error } = await supabase.auth.signInWithPassword({
-      email: email.trim(),
-      password,
-    });
-    if (error) return { error: friendlyAuthError(error.message) };
-    return { error: null };
+    try {
+      const { error } = await supabase.auth.signInWithPassword({
+        email: email.trim(),
+        password,
+      });
+      if (error) return { error: friendlyAuthError(error.message) };
+      return { error: null };
+    } catch (err) {
+      return { error: friendlyAuthError(err instanceof Error ? err.message : String(err)) };
+    }
   }, []);
 
   const signUp = useCallback(
     async (email: string, password: string, fullName: string): Promise<AuthResult> => {
-      const origin = getRedirectOrigin();
-      const { data, error } = await supabase.auth.signUp({
-        email: email.trim(),
-        password,
-        options: {
-          ...(origin ? { emailRedirectTo: `${origin}/` } : {}),
-          data: {
-            full_name: fullName.trim(),
+      try {
+        const origin = getRedirectOrigin();
+        const { data, error } = await supabase.auth.signUp({
+          email: email.trim(),
+          password,
+          options: {
+            ...(origin ? { emailRedirectTo: `${origin}/` } : {}),
+            data: {
+              full_name: fullName.trim(),
+            },
           },
-        },
-      });
-      if (error) return { error: friendlyAuthError(error.message) };
+        });
+        if (error) return { error: friendlyAuthError(error.message) };
 
-      // When email confirmation is enabled, session is null until the user clicks the link
-      const needsEmailConfirmation = !data.session;
-      if (data.session?.user) {
-        await fetchProfile(data.session.user);
+        // When email confirmation is enabled, session is null until the user clicks the link
+        const needsEmailConfirmation = !data.session;
+        if (data.session?.user) {
+          await fetchProfile(data.session.user);
+        }
+        return { error: null, needsEmailConfirmation };
+      } catch (err) {
+        return { error: friendlyAuthError(err instanceof Error ? err.message : String(err)) };
       }
-      return { error: null, needsEmailConfirmation };
     },
     [fetchProfile],
   );
 
   const signOut = useCallback(async () => {
-    await supabase.auth.signOut();
+    try {
+      await supabase.auth.signOut();
+    } catch {
+      // Clear local session state even if Supabase isn't configured
+    }
     setSession(null);
     setProfile(null);
     setIsRecovery(false);
   }, []);
 
   const requestPasswordReset = useCallback(async (email: string): Promise<AuthResult> => {
-    const origin = getRedirectOrigin();
-    const { error } = await supabase.auth.resetPasswordForEmail(
-      email.trim(),
-      origin ? { redirectTo: `${origin}/reset-password` } : undefined,
-    );
-    if (error) return { error: friendlyAuthError(error.message) };
-    return { error: null };
+    try {
+      const origin = getRedirectOrigin();
+      const { error } = await supabase.auth.resetPasswordForEmail(
+        email.trim(),
+        origin ? { redirectTo: `${origin}/reset-password` } : undefined,
+      );
+      if (error) return { error: friendlyAuthError(error.message) };
+      return { error: null };
+    } catch (err) {
+      return { error: friendlyAuthError(err instanceof Error ? err.message : String(err)) };
+    }
   }, []);
 
   const updatePassword = useCallback(async (newPassword: string): Promise<AuthResult> => {
-    const { error } = await supabase.auth.updateUser({ password: newPassword });
-    if (error) return { error: friendlyAuthError(error.message) };
-    setIsRecovery(false);
-    return { error: null };
+    try {
+      const { error } = await supabase.auth.updateUser({ password: newPassword });
+      if (error) return { error: friendlyAuthError(error.message) };
+      setIsRecovery(false);
+      return { error: null };
+    } catch (err) {
+      return { error: friendlyAuthError(err instanceof Error ? err.message : String(err)) };
+    }
   }, []);
 
   const resendConfirmation = useCallback(async (email: string): Promise<AuthResult> => {
-    const origin = getRedirectOrigin();
-    const { error } = await supabase.auth.resend({
-      type: "signup",
-      email: email.trim(),
-      ...(origin ? { options: { emailRedirectTo: `${origin}/` } } : {}),
-    });
-    if (error) return { error: friendlyAuthError(error.message) };
-    return { error: null };
+    try {
+      const origin = getRedirectOrigin();
+      const { error } = await supabase.auth.resend({
+        type: "signup",
+        email: email.trim(),
+        ...(origin ? { options: { emailRedirectTo: `${origin}/` } } : {}),
+      });
+      if (error) return { error: friendlyAuthError(error.message) };
+      return { error: null };
+    } catch (err) {
+      return { error: friendlyAuthError(err instanceof Error ? err.message : String(err)) };
+    }
   }, []);
 
   const refreshProfile = useCallback(async () => {
