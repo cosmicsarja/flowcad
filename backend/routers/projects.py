@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import time
 import uuid
 from datetime import datetime, timezone
@@ -213,14 +214,48 @@ def _set_project_status(project_id: str, status: GenerationStatus, extra: dict |
     _async_db_update("projects", {"id": project_id}, data)  # async best-effort Supabase
 
 
+def _extract_project_summary_fields(design_state: dict) -> dict:
+    """Derive top-level summary columns from design_state for fast listing."""
+    patch: dict = {}
+    board = design_state.get("board") or (design_state.get("layout") or {})
+    bw = board.get("w") or board.get("board_w_mm")
+    bh = board.get("h") or board.get("board_h_mm")
+    if isinstance(bw, (int, float)) and bw > 0:
+        patch["board_width_mm"] = round(float(bw), 3)
+    if isinstance(bh, (int, float)) and bh > 0:
+        patch["board_height_mm"] = round(float(bh), 3)
+    layers = (design_state.get("layout") or {}).get("layers")
+    if layers in (1, 2, 4, 6, 8):
+        patch["layers"] = int(layers)
+    bom_total = design_state.get("bom_total")
+    if isinstance(bom_total, (int, float)):
+        patch["bom_total_usd"] = round(float(bom_total), 4)
+        patch["bom_total_inr"] = round(float(bom_total) * 84.0, 2)
+    conf = design_state.get("confidence")
+    if isinstance(conf, (int, float)):
+        patch["confidence_score"] = max(0, min(100, int(round(conf))))
+    if design_state.get("drc_note") is not None:
+        patch["drc_note"] = design_state.get("drc_note")
+    if design_state.get("glb_url"):
+        patch["glb_url"] = design_state.get("glb_url")
+    if design_state.get("stage"):
+        patch["active_stage"] = design_state.get("stage")
+    if design_state.get("last_error") is not None:
+        patch["last_error"] = design_state.get("last_error")
+    return patch
+
+
 def _write_design_state(project_id: str, design_state: dict) -> None:
     """Persist current pipeline progress to memory and Supabase (best-effort)."""
     now_str = _now_iso()
-    _mem_set(project_id, {"design_state": design_state, "updated_at": now_str})  # always
-    _async_db_update("projects", {"id": project_id}, {
+    summary = _extract_project_summary_fields(design_state)
+    payload = {
         "design_state": design_state,
         "updated_at": now_str,
-    })
+        **summary,
+    }
+    _mem_set(project_id, payload)  # always
+    _async_db_update("projects", {"id": project_id}, payload)
 
 
 def _glb_path(project_id: str) -> Path:
@@ -375,6 +410,9 @@ def _run_pipeline(
             pcb_path=routed.pcb_path,
             netlist_path=netlist.netlist_path,
             project_id=project_id,
+            layout_data=design_state.get("layout"),
+            netlist_data=design_state.get("netlist"),
+            components_data=design_state.get("components"),
         ))
         design_state["verification"] = verification.model_dump()
         design_state["checks"] = [c.model_dump() for c in verification.checks]
@@ -434,7 +472,7 @@ def _run_pipeline(
     # ── Success: finalise project row ─────────────────────────────────────────
     _set_project_status(project_id, GenerationStatus.done, {
         "design_state": design_state,
-        "name": f"{reqs.microcontroller} Design",
+        "name": _short_project_name(prompt, reqs.microcontroller),
     })
 
     # Async snapshot to project_versions and profile update
@@ -559,6 +597,272 @@ def create_and_generate(
     # Delegate to the main orchestration handler
     return generate_project(project_id, body, background_tasks, user_id=user_id)
 
+
+
+# ── LIST saved projects (merges Supabase + local fallback) ──────────────────
+
+_STOP_WORDS = {
+    "a", "an", "the", "build", "design", "create", "make", "generate", "me",
+    "simple", "basic", "complete", "full", "custom", "pcb", "board", "circuit",
+    "module", "using", "based", "with", "for", "and", "that", "to", "of", "on",
+    "in", "my", "new", "small", "compact", "professional", "project", "please",
+}
+
+
+def _short_project_name(prompt: str, mcu: str = "") -> str:
+    """Derive a clean 2–3 word project title from the prompt or MCU."""
+    raw = (prompt or "").strip()
+    if raw:
+        primary = re.split(r"\b(?:with|using|including|featuring|that)\b|[,.;:]", raw, maxsplit=1, flags=re.I)[0]
+        words = [w for w in re.findall(r"[A-Za-z0-9.+-]+", primary) if w.lower() not in _STOP_WORDS]
+        if not words:
+            words = [w for w in re.findall(r"[A-Za-z0-9.+-]+", raw) if w.lower() not in _STOP_WORDS]
+        if words:
+            fmt = []
+            for w in words[:3]:
+                if any(ch.isdigit() for ch in w) or w.upper() in {
+                    "LED", "PCB", "USB", "DC", "AC", "RF", "BLE", "GPS", "PWM",
+                    "I2C", "SPI", "OLED", "LCD", "MCU", "IOT", "PSU", "BMS",
+                    "PID", "ESC", "DAC", "ADC", "PD",
+                }:
+                    fmt.append(w.upper())
+                else:
+                    fmt.append(w.capitalize())
+            return " ".join(fmt)[:28]
+    if mcu and mcu.strip():
+        return f"{mcu.strip()} Board"[:28]
+    return "PCB Design"
+
+
+def _clean_display_name(raw_name: str, prompt: str, mcu: str = "") -> str:
+    name = (raw_name or "").strip()
+    if not name or name.lower() in {"design", "untitled pcb", "new project", "pcb"}:
+        return _short_project_name(prompt, mcu)
+    return name[:32]
+
+
+def _extract_preview_layout(ds: dict) -> dict | None:
+    """Return a tiny 3D-isometric preview snapshot from design_state.layout."""
+    layout = ds.get("layout") or {}
+    placement = layout.get("placement") or []
+    routing = layout.get("routing") or []
+    holes = layout.get("mounting_holes") or []
+    if not placement and not layout.get("board_w_mm"):
+        return None
+    bw = float(layout.get("board_w_mm") or (ds.get("board") or {}).get("w") or 60)
+    bh = float(layout.get("board_h_mm") or (ds.get("board") or {}).get("h") or 45)
+    layers = int(layout.get("layers") or (ds.get("meta") or {}).get("layers") or 2)
+    return {
+        "board_w_mm": bw,
+        "board_h_mm": bh,
+        "layers": layers,
+        "placement": [
+            {
+                "ref": str(c.get("ref") or ""),
+                "name": str(c.get("name") or ""),
+                "footprint": str(c.get("footprint") or ""),
+                "x_mm": round(float(c.get("x_mm") or 0), 2),
+                "y_mm": round(float(c.get("y_mm") or 0), 2),
+                "w_mm": round(float(c.get("w_mm") or 2.0), 2),
+                "h_mm": round(float(c.get("h_mm") or 1.6), 2),
+                "layer": str(c.get("layer") or "F.Cu"),
+            }
+            for c in placement[:40]
+        ],
+        "routing": [
+            {
+                "x1_mm": round(float(s.get("x1_mm") or 0), 2),
+                "y1_mm": round(float(s.get("y1_mm") or 0), 2),
+                "x2_mm": round(float(s.get("x2_mm") or 0), 2),
+                "y2_mm": round(float(s.get("y2_mm") or 0), 2),
+                "layer": str(s.get("layer") or "F.Cu"),
+            }
+            for s in routing[:48]
+        ],
+        "mounting_holes": [
+            {
+                "x_mm": round(float(h.get("x_mm") or 0), 2),
+                "y_mm": round(float(h.get("y_mm") or 0), 2),
+                "drill_mm": round(float(h.get("drill_mm") or 2.0), 2),
+            }
+            for h in holes[:8]
+        ],
+    }
+
+
+@router.get("/projects")
+def list_projects(limit: int = Query(50, ge=1, le=200)):
+    """Return recent saved projects from Supabase merged with local file cache."""
+    by_id: dict[str, dict] = {}
+
+    # 1. Supabase (authoritative when configured)
+    rows = db.select("v_project_summaries", {}, limit=limit)
+    if rows is None:
+        rows = db.select("projects", {}, limit=limit)
+    if rows:
+        for r in rows:
+            pid = r.get("id")
+            if not pid or r.get("is_archived"):
+                continue
+            raw_name = r.get("display_name") or r.get("name") or r.get("title") or ""
+            clean_name = _clean_display_name(raw_name, r.get("prompt") or "")
+            by_id[pid] = {
+                "id": pid,
+                "name": clean_name,
+                "title": clean_name,
+                "prompt": r.get("prompt") or "",
+                "status": r.get("status") or "draft",
+                "board_width_mm": float(r.get("board_width_mm") or 60),
+                "board_height_mm": float(r.get("board_height_mm") or 45),
+                "layers": int(r.get("layers") or 2),
+                "confidence_score": int(r.get("confidence_score") or 0),
+                "bom_total_usd": float(r.get("bom_total_usd") or 0),
+                "bom_total_inr": float(r.get("bom_total_inr") or 0),
+                "part_count": int(r.get("part_count") or 0),
+                "net_count": int(r.get("net_count") or 0),
+                "version_count": int(r.get("version_count") or 0),
+                "is_public": bool(r.get("is_public")),
+                "share_enabled": bool(r.get("share_enabled")),
+                "updated_at": r.get("updated_at") or r.get("created_at") or _now_iso(),
+                "created_at": r.get("created_at") or _now_iso(),
+            }
+
+    # 2. Local file-backed store (ensures in-flight / offline projects always show up + fast previews)
+    with _STORE_LOCK:
+        local = _store_load()
+    for pid, r in local.items():
+        ds = r.get("design_state") or {}
+        preview = _extract_preview_layout(ds)
+        if pid in by_id:
+            if not by_id[pid]["part_count"] and ds.get("parts"):
+                by_id[pid]["part_count"] = len(ds.get("parts") or [])
+            if not by_id[pid]["net_count"] and ds.get("nets"):
+                by_id[pid]["net_count"] = len(ds.get("nets") or [])
+            if preview:
+                by_id[pid]["preview"] = preview
+            continue
+        summary = _extract_project_summary_fields(ds)
+        raw_name = r.get("name") or r.get("title") or ""
+        clean_name = _clean_display_name(raw_name, r.get("prompt") or "")
+        by_id[pid] = {
+            "id": pid,
+            "name": clean_name,
+            "title": clean_name,
+            "prompt": r.get("prompt") or "",
+            "status": r.get("status") or "draft",
+            "board_width_mm": float(r.get("board_width_mm") or summary.get("board_width_mm") or 60),
+            "board_height_mm": float(r.get("board_height_mm") or summary.get("board_height_mm") or 45),
+            "layers": int(r.get("layers") or summary.get("layers") or 2),
+            "confidence_score": int(r.get("confidence_score") or summary.get("confidence_score") or 0),
+            "bom_total_usd": float(r.get("bom_total_usd") or summary.get("bom_total_usd") or 0),
+            "bom_total_inr": float(r.get("bom_total_inr") or summary.get("bom_total_inr") or 0),
+            "part_count": len(ds.get("parts") or []),
+            "net_count": len(ds.get("nets") or []),
+            "version_count": 0,
+            "is_public": bool(r.get("is_public")),
+            "share_enabled": bool(r.get("share_enabled")),
+            "updated_at": r.get("updated_at") or r.get("created_at") or _now_iso(),
+            "created_at": r.get("created_at") or _now_iso(),
+            "preview": preview,
+        }
+
+    # 3. For any Supabase rows missing a cached preview, fetch their design_state layout once
+    missing_preview = [pid for pid, item in by_id.items() if not item.get("preview")]
+    if missing_preview and db.client:
+        try:
+            resp = (
+                db.client.table("projects")
+                .select("id, design_state")
+                .in_("id", missing_preview[:limit])
+                .execute()
+            )
+            for row in (resp.data or []):
+                pid = row.get("id")
+                ds = row.get("design_state")
+                if pid in by_id and isinstance(ds, dict):
+                    pv = _extract_preview_layout(ds)
+                    if pv:
+                        by_id[pid]["preview"] = pv
+        except Exception as exc:
+            logger.debug("Preview fetch skipped: %s", exc)
+
+    items = sorted(by_id.values(), key=lambda x: str(x.get("updated_at") or ""), reverse=True)
+    return {"projects": items[:limit], "total": len(items)}
+
+
+# ── DELETE project ───────────────────────────────────────────────────────────
+
+@router.delete("/projects/{project_id}")
+def delete_project(project_id: str):
+    """Delete a project from local store and Supabase."""
+    with _STORE_LOCK:
+        store = _store_load()
+        removed_local = store.pop(project_id, None) is not None
+        _store_save(store)
+    removed_db = db.delete("projects", {"id": project_id})
+    return {"ok": removed_local or removed_db, "id": project_id}
+
+
+# ── SHARE project ────────────────────────────────────────────────────────────
+
+@router.post("/projects/{project_id}/share")
+def share_project(project_id: str):
+    """Enable public read-only sharing for a project and return its token."""
+    token = uuid.uuid4().hex
+    now_str = _now_iso()
+    _mem_set(project_id, {
+        "is_public": True,
+        "share_enabled": True,
+        "share_token": token,
+        "updated_at": now_str,
+    })
+    db.update("projects", {"id": project_id}, {
+        "is_public": True,
+        "share_enabled": True,
+        "share_token": token,
+        "updated_at": now_str,
+    })
+    db.insert("project_shares", {
+        "project_id": project_id,
+        "token": token,
+        "permission": "view",
+    })
+    return {"ok": True, "project_id": project_id, "share_token": token, "path": f"/project/{project_id}"}
+
+
+# ── SAVE lightweight UI state ────────────────────────────────────────────────
+
+class UiStatePatch(BaseModel):
+    active_stage: Optional[str] = None
+    active_canvas_tab: Optional[str] = None
+    active_inspector_tab: Optional[str] = None
+    selected_part_ref: Optional[str] = None
+    solder_mask_color: Optional[str] = None
+    pcb_view_mode: Optional[str] = None
+    snap_to_grid: Optional[bool] = None
+    show_nets_sidebar: Optional[bool] = None
+    hidden_nets: Optional[list[str]] = None
+
+
+@router.patch("/projects/{project_id}/ui-state")
+def update_ui_state(project_id: str, body: UiStatePatch):
+    """Persist lightweight workspace UI preferences."""
+    patch = {k: v for k, v in body.model_dump().items() if v is not None}
+    if not patch:
+        return {"ok": True}
+    patch["last_opened_at"] = _now_iso()
+    _mem_set(project_id, patch)
+    _async_db_update("projects", {"id": project_id}, patch)
+    return {"ok": True}
+
+
+# ── GET project version history ──────────────────────────────────────────────
+
+@router.get("/projects/{project_id}/versions")
+def list_project_versions(project_id: str):
+    """List saved immutable snapshots for a project."""
+    rows = db.select("project_versions", {"project_id": project_id}, limit=50)
+    return {"versions": rows or []}
 
 
 # ── GET project status ────────────────────────────────────────────────────────
@@ -687,6 +991,26 @@ def reroute_project(project_id: str):
     )
 
     design_state["layout"] = layout_out.model_dump()
+
+    # Re-run deterministic verification on the updated layout
+    verification = None
+    try:
+        netlist_path = (design_state.get("netlist") or {}).get("netlist_path")
+        verification = verify(VerifyInput(
+            pcb_path=pcb_path or "",
+            netlist_path=netlist_path,
+            project_id=project_id,
+            layout_data=design_state["layout"],
+            netlist_data=design_state.get("netlist"),
+            components_data=design_state.get("components"),
+        ))
+        design_state["verification"] = verification.model_dump()
+        design_state["checks"] = [c.model_dump() for c in verification.checks]
+        design_state["confidence"] = verification.confidence
+        design_state["drc_note"] = verification.drc_note
+    except Exception as ver_err:
+        logger.warning("[%s] Reroute verification skipped: %s", project_id, ver_err)
+
     try:
         from services.exporter import _export_glb
         reroute_glb = _glb_path(project_id)
@@ -703,7 +1027,8 @@ def reroute_project(project_id: str):
         project_id, len(layout_out.placement), len(layout_out.routing), layout_out.data_source,
     )
 
+    conf_str = f", confidence {verification.confidence}%" if verification else ""
     return RerouteResponse(
         layout=layout_out.model_dump(),
-        message=f"Layout updated ({layout_out.data_source}, {len(layout_out.placement)} components, {len(layout_out.routing)} trace segments)",
+        message=f"Layout updated ({layout_out.data_source}, {len(layout_out.placement)} components, {len(layout_out.routing)} trace segments{conf_str})",
     )

@@ -1,9 +1,21 @@
-import { Link } from "@tanstack/react-router";
+import { Link, useLocation } from "@tanstack/react-router";
 
 export function Logo({ size = "md" }: { size?: "md" | "lg" }) {
   const dim = size === "lg" ? 34 : 26;
+  const location = useLocation();
+
+  const handleClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
+    if (location.pathname === "/") {
+      e.preventDefault();
+      if (window.location.hash) {
+        window.history.replaceState(null, "", "/");
+      }
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  };
+
   return (
-    <Link to="/" className="group flex items-center gap-2.5">
+    <Link to="/" onClick={handleClick} className="group flex items-center gap-2.5">
       <svg width={dim} height={dim} viewBox="0 0 32 32" fill="none" aria-hidden="true">
         <rect
           x="1.5"

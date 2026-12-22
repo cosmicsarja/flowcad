@@ -1,5 +1,5 @@
 import React from "react";
-import { Cpu, CircuitBoard, Sparkles } from "lucide-react";
+import { CircuitBoard, Sparkles } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 export interface CanvasEmptyProps {
@@ -42,25 +42,25 @@ export function CanvasEmpty({
 
       <div className="relative z-10 flex max-w-md flex-col items-center text-center">
         {/* Icon wrapper */}
-        <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-xl border border-border/80 bg-panel/90 text-teal shadow-lg shadow-black/20 backdrop-blur-sm">
+        <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-xl border border-border/80 bg-panel/90 text-teal shadow-sm backdrop-blur-sm">
           {icon || <CircuitBoard className="h-7 w-7 stroke-[1.5]" />}
         </div>
 
         {/* Optional category tag */}
         {label && (
-          <div className="mb-2 inline-flex items-center gap-1.5 rounded-full border border-teal/30 bg-teal/10 px-2.5 py-0.5 font-mono text-[10px] tracking-wider uppercase text-teal">
-            <Sparkles className="h-3 w-3" />
-            {label} STAGE
+          <div className="mb-2.5 inline-flex items-center gap-1.5 rounded-full border border-teal/35 bg-teal/10 px-3 py-1 font-mono text-[11px] font-semibold tracking-wider uppercase text-teal">
+            <Sparkles className="h-3.5 w-3.5" />
+            {label}
           </div>
         )}
 
         {/* Title */}
-        <h3 className="font-mono text-base font-medium tracking-tight text-foreground">
+        <h3 className="font-mono text-[17px] font-semibold tracking-tight text-foreground">
           {displayTitle}
         </h3>
 
         {/* Description / Hint */}
-        <p className="mt-2 text-xs text-muted-foreground leading-relaxed">{displayHint}</p>
+        <p className="mt-2 text-[13.5px] leading-relaxed text-muted-foreground">{displayHint}</p>
 
         {/* Optional Action Button / CTA */}
         {action && <div className="mt-5">{action}</div>}

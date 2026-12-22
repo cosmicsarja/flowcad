@@ -1,9 +1,8 @@
 import { ExternalLink, Cpu, Sparkles, MousePointerSquareDashed, Loader2 } from "lucide-react";
 import { components as catalog, alternatives } from "@/lib/flowcad-data";
-import { bomLines, bomTotalNow, fmtINR, useDesign } from "@/lib/design-store";
+import { bomLines, bomTotalNow, fmtINR, selectAlternative, selectPart, useDesign } from "@/lib/design-store";
 import { StatusBadge, MeterBar } from "./StatusBadge";
 import { Button } from "@/components/ui/button";
-import { useState } from "react";
 import { cn } from "@/lib/utils";
 
 export function DetailsPanel() {
@@ -17,11 +16,11 @@ export function DetailsPanel() {
           <MousePointerSquareDashed className="size-4 text-teal" />
           <span className="label-mono">Design summary</span>
         </div>
-        <p className="text-[12px] leading-relaxed text-muted-foreground">
+        <p className="text-[13px] leading-relaxed text-muted-foreground">
           No component selected. Click a symbol in the Schematic, a footprint in the PCB Layout, or
           a block in the architecture view to inspect its specifications and AI selection reasoning.
         </p>
-        <dl className="divide-y divide-border rounded-md border border-border">
+        <dl className="divide-y divide-border rounded-lg border border-border bg-panel">
           {[
             ["Project", d.meta.title || "Custom PCB"],
             ["Board", `${d.board.w.toFixed(1)} × ${d.board.h.toFixed(1)} mm`],
@@ -30,9 +29,9 @@ export function DetailsPanel() {
             ["BOM total", fmtINR(bomTotalNow(d))],
             ["Confidence", `${d.confidence}%`],
           ].map(([k, v]) => (
-            <div key={k} className="flex justify-between px-3 py-1.5">
-              <dt className="text-[12px] text-muted-foreground">{k}</dt>
-              <dd className="font-mono text-[12px]">{v}</dd>
+            <div key={k} className="flex justify-between px-3.5 py-2.5">
+              <dt className="text-[13px] text-muted-foreground">{k}</dt>
+              <dd className="font-mono text-[13px] font-medium text-foreground">{v}</dd>
             </div>
           ))}
         </dl>
@@ -54,25 +53,22 @@ export function DetailsPanel() {
     cat?.reasoning ||
     `${part.name} was selected for this circuit. Placed on the ${part.side} layer at ${(part.px / 9).toFixed(1)} / ${(part.py / 9).toFixed(1)} mm from the board origin.`;
   const bad = d.drcNote?.includes(part.ref);
-  const datasheetHref =
-    part.datasheet && part.datasheet.startsWith("http")
-      ? part.datasheet
-      : `https://datasheets.flowcad.dev/${cat?.datasheet ?? `${part.ref.toLowerCase()}_datasheet.pdf`}`;
-  const datasheetLabel =
-    part.datasheet && part.datasheet.startsWith("http")
-      ? part.datasheet.replace(/^https?:\/\//, "").slice(0, 38)
-      : (cat?.datasheet ?? `${part.ref.toLowerCase()}_datasheet.pdf`);
+  const hasRealDatasheet = Boolean(part.datasheet && part.datasheet.startsWith("http"));
+  const datasheetHref = hasRealDatasheet ? part.datasheet : "";
+  const datasheetLabel = hasRealDatasheet
+    ? part.datasheet.replace(/^https?:\/\//, "").slice(0, 38)
+    : "No datasheet linked";
 
   return (
     <div className="space-y-5 p-4">
       <div>
         <div className="flex items-center gap-2">
           <Cpu className="size-4 text-teal" />
-          <span className="font-mono text-[13px] text-foreground">{part.ref}</span>
+          <span className="font-mono text-[14px] font-semibold text-foreground">{part.ref}</span>
           <StatusBadge status={bad ? "WARNING" : "PASS"} className="ml-auto" />
         </div>
-        <h3 className="mt-2 font-mono text-[15px] font-medium text-teal">{part.name}</h3>
-        <p className="mt-1 text-[12px] text-muted-foreground">
+        <h3 className="mt-2 font-mono text-[16px] font-semibold text-teal">{part.name}</h3>
+        <p className="mt-1 text-[13px] text-muted-foreground">
           {cat?.desc ?? part.value} · {part.pkg}
         </p>
         {bad && (
@@ -84,16 +80,16 @@ export function DetailsPanel() {
 
       <div>
         <p className="label-mono mb-2">Specifications</p>
-        <dl className="divide-y divide-border rounded-md border border-border">
+        <dl className="divide-y divide-border rounded-lg border border-border bg-panel">
           {specs.map(([k, v]) => (
-            <div key={k} className="flex justify-between px-3 py-1.5">
-              <dt className="text-[12px] text-muted-foreground">{k}</dt>
-              <dd className="font-mono text-[12px] text-foreground">{v}</dd>
+            <div key={k} className="flex justify-between px-3.5 py-2">
+              <dt className="text-[13px] text-muted-foreground">{k}</dt>
+              <dd className="font-mono text-[12.5px] font-medium text-foreground">{v}</dd>
             </div>
           ))}
-          <div className="flex justify-between px-3 py-1.5">
-            <dt className="text-[12px] text-muted-foreground">Position</dt>
-            <dd className="font-mono text-[12px] text-foreground">
+          <div className="flex justify-between px-3.5 py-2">
+            <dt className="text-[13px] text-muted-foreground">Position</dt>
+            <dd className="font-mono text-[12.5px] font-medium text-foreground">
               {(part.px / 9).toFixed(2)} / {(part.py / 9).toFixed(2)} mm
             </dd>
           </div>
@@ -117,12 +113,19 @@ export function DetailsPanel() {
             {fmtINR(part.unit)} × {part.qty}
           </span>
         </div>
-        <Button variant="secondary" size="sm" className="w-full font-mono text-[11px]" asChild>
-          <a href={datasheetHref} target="_blank" rel="noreferrer">
+        {hasRealDatasheet ? (
+          <Button variant="secondary" size="sm" className="w-full font-mono text-[11px]" asChild>
+            <a href={datasheetHref} target="_blank" rel="noreferrer">
+              <ExternalLink className="size-3.5" />
+              {datasheetLabel}
+            </a>
+          </Button>
+        ) : (
+          <Button variant="secondary" size="sm" className="w-full font-mono text-[11px]" disabled>
             <ExternalLink className="size-3.5" />
             {datasheetLabel}
-          </a>
-        </Button>
+          </Button>
+        )}
       </div>
     </div>
   );
@@ -150,20 +153,26 @@ export function VerificationPanel() {
       </div>
 
       <div className={cn("space-y-4 transition-opacity", d.verifying && "opacity-50")}>
-        {d.checks.map((c) => (
-          <div key={c.name}>
-            <div className="flex items-center justify-between">
-              <span className="text-[12px] font-medium">{c.name}</span>
-              <StatusBadge status={d.verifying ? "RUNNING" : c.status} />
+        {d.checks.length === 0 ? (
+          <p className="rounded-md border border-dashed border-border p-4 text-center font-mono text-[11px] text-muted-foreground">
+            No checks yet — generate a board to run ERC, DRC, power integrity and thermal verification.
+          </p>
+        ) : (
+          d.checks.map((c) => (
+            <div key={c.name}>
+              <div className="flex items-center justify-between">
+                <span className="text-[13px] font-semibold">{c.name}</span>
+                <StatusBadge status={d.verifying ? "RUNNING" : c.status} />
+              </div>
+              <MeterBar
+                value={c.score}
+                tone={c.status === "PASS" ? "pass" : c.status === "WARNING" ? "warn" : "fail"}
+                className="mt-2 h-2"
+              />
+              <p className="mt-1.5 font-mono text-[11.5px] text-muted-foreground">{c.note}</p>
             </div>
-            <MeterBar
-              value={c.score}
-              tone={c.status === "PASS" ? "pass" : c.status === "WARNING" ? "warn" : "fail"}
-              className="mt-2"
-            />
-            <p className="mt-1.5 font-mono text-[10px] text-muted-foreground">{c.note}</p>
-          </div>
-        ))}
+          ))
+        )}
       </div>
     </div>
   );
@@ -178,39 +187,46 @@ export function BomPanel() {
         <p className="label-mono">Bill of Materials</p>
         <span className="font-mono text-[11px] text-teal">{lines.length} lines</span>
       </div>
-      <div className="overflow-hidden rounded-md border border-border">
-        <table className="w-full text-left">
-          <thead className="bg-secondary/60">
-            <tr className="label-mono">
-              <th className="px-2.5 py-2 font-normal">Part</th>
-              <th className="px-1 py-2 text-right font-normal">Qty</th>
-              <th className="px-1 py-2 font-normal">Pkg</th>
-              <th className="px-2.5 py-2 text-right font-normal">Total</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-border">
-            {lines.map((c) => (
-              <tr
-                key={c.ref}
-                className={cn(
-                  "cursor-pointer transition-colors hover:bg-secondary/40",
-                  d.selected === c.ref && "bg-teal/10",
-                )}
-              >
-                <td className="px-2.5 py-2">
-                  <div className="font-mono text-[11px] text-foreground">{c.name}</div>
-                  <div className="font-mono text-[9px] text-muted-foreground">{c.ref}</div>
-                </td>
-                <td className="px-1 py-2 text-right font-mono text-[11px]">{c.qty}</td>
-                <td className="px-1 py-2 font-mono text-[10px] text-muted-foreground">{c.pkg}</td>
-                <td className="px-2.5 py-2 text-right font-mono text-[11px] text-teal">
-                  {fmtINR(c.total)}
-                </td>
+      {lines.length === 0 ? (
+        <p className="rounded-md border border-dashed border-border p-4 text-center font-mono text-[11px] text-muted-foreground">
+          No components yet — generate a design to populate the Bill of Materials.
+        </p>
+      ) : (
+        <div className="overflow-hidden rounded-md border border-border">
+          <table className="w-full text-left">
+            <thead className="bg-secondary/60">
+              <tr className="label-mono">
+                <th className="px-2.5 py-2 font-normal">Part</th>
+                <th className="px-1 py-2 text-right font-normal">Qty</th>
+                <th className="px-1 py-2 font-normal">Pkg</th>
+                <th className="px-2.5 py-2 text-right font-normal">Total</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+            </thead>
+            <tbody className="divide-y divide-border">
+              {lines.map((c) => (
+                <tr
+                  key={c.ref}
+                  onClick={() => selectPart(c.ref)}
+                  className={cn(
+                    "cursor-pointer transition-colors hover:bg-secondary/40",
+                    d.selected === c.ref && "bg-teal/10",
+                  )}
+                >
+                  <td className="px-3 py-2.5">
+                    <div className="font-mono text-[12.5px] font-medium text-foreground">{c.name}</div>
+                    <div className="font-mono text-[11px] text-muted-foreground">{c.ref}</div>
+                  </td>
+                  <td className="px-1.5 py-2.5 text-right font-mono text-[12px]">{c.qty}</td>
+                  <td className="px-1.5 py-2.5 font-mono text-[11px] text-muted-foreground">{c.pkg}</td>
+                  <td className="px-3 py-2.5 text-right font-mono text-[12.5px] font-semibold text-teal">
+                    {fmtINR(c.total)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
       <div className="mt-3 flex items-center justify-between rounded-md border border-border bg-panel-raised px-3 py-2.5">
         <span className="label-mono">Board total (qty 1)</span>
         <span className="font-mono text-[14px] text-teal">{fmtINR(bomTotalNow(d))}</span>
@@ -220,55 +236,64 @@ export function BomPanel() {
 }
 
 export function AlternativesPanel() {
-  const [picked, setPicked] = useState("A");
+  const d = useDesign();
+  const picked = d.selectedAlternativeId;
   return (
     <div className="space-y-3 p-4">
-      <p className="label-mono">Candidate designs</p>
-      {alternatives.map((a) => (
-        <div
-          key={a.id}
-          className={cn(
-            "rounded-lg border p-3 transition-colors",
-            picked === a.id
-              ? "border-teal/60 bg-teal/8"
-              : "border-border bg-panel hover:bg-secondary/40",
-          )}
-        >
-          <div className="flex items-center gap-2">
-            <span className="font-mono text-[13px]">{a.title}</span>
-            <span className="rounded border border-border px-1.5 py-0.5 font-mono text-[9px] tracking-wider uppercase text-muted-foreground">
-              {a.tag}
-            </span>
-            {a.recommended && (
-              <span className="ml-auto font-mono text-[9px] tracking-wider text-teal uppercase">
-                recommended
-              </span>
+      <div className="flex items-center justify-between">
+        <p className="label-mono">Candidate designs</p>
+        <span className="rounded border border-border px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+          Preview
+        </span>
+      </div>
+      {alternatives.map((a) => {
+        const usd = parseFloat(a.cost.replace(/[^0-9.]/g, "")) || 0;
+        return (
+          <div
+            key={a.id}
+            className={cn(
+              "rounded-lg border p-3 transition-colors",
+              picked === a.id
+                ? "border-teal/60 bg-teal/8"
+                : "border-border bg-panel hover:bg-secondary/40",
             )}
-          </div>
-          <dl className="mt-2.5 grid grid-cols-2 gap-x-3 gap-y-1.5">
-            {[
-              ["Cost", a.cost],
-              ["Power", a.power],
-              ["Size", a.size],
-              ["Parts", String(a.parts)],
-            ].map(([k, v]) => (
-              <div key={k} className="flex justify-between border-b border-border/60 pb-1">
-                <dt className="text-[11px] text-muted-foreground">{k}</dt>
-                <dd className="font-mono text-[11px]">{v}</dd>
-              </div>
-            ))}
-          </dl>
-          <p className="mt-2.5 text-[11px] leading-relaxed text-muted-foreground">{a.notes}</p>
-          <Button
-            size="sm"
-            variant={picked === a.id ? "default" : "secondary"}
-            className="mt-3 w-full text-[11px]"
-            onClick={() => setPicked(a.id)}
           >
-            {picked === a.id ? "Selected design" : "Select this design"}
-          </Button>
-        </div>
-      ))}
+            <div className="flex items-center gap-2">
+              <span className="font-mono text-[13px]">{a.title}</span>
+              <span className="rounded border border-border px-1.5 py-0.5 font-mono text-[10px] tracking-wider uppercase text-muted-foreground">
+                {a.tag}
+              </span>
+              {a.recommended && (
+                <span className="ml-auto font-mono text-[10px] tracking-wider text-teal uppercase">
+                  recommended
+                </span>
+              )}
+            </div>
+            <dl className="mt-2.5 grid grid-cols-2 gap-x-3 gap-y-1.5">
+              {[
+                ["Cost", usd > 0 ? fmtINR(usd) : a.cost],
+                ["Power", a.power],
+                ["Size", a.size],
+                ["Parts", String(a.parts)],
+              ].map(([k, v]) => (
+                <div key={k} className="flex justify-between border-b border-border/60 pb-1">
+                  <dt className="text-[11px] text-muted-foreground">{k}</dt>
+                  <dd className="font-mono text-[11px]">{v}</dd>
+                </div>
+              ))}
+            </dl>
+            <p className="mt-2.5 text-[11px] leading-relaxed text-muted-foreground">{a.notes}</p>
+            <Button
+              size="sm"
+              variant={picked === a.id ? "default" : "secondary"}
+              className="mt-3 w-full text-[11px]"
+              onClick={() => selectAlternative(a.id)}
+            >
+              {picked === a.id ? "Selected design" : "Select this design"}
+            </Button>
+          </div>
+        );
+      })}
     </div>
   );
 }

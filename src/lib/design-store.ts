@@ -11,7 +11,59 @@ import {
   probeBackend,
   apiPost,
   apiGet,
+  apiPatch,
+  apiDelete,
 } from "./api";
+
+export type ProjectPreviewLayout = {
+  board_w_mm: number;
+  board_h_mm: number;
+  layers: number;
+  placement: Array<{
+    ref: string;
+    name: string;
+    footprint: string;
+    x_mm: number;
+    y_mm: number;
+    w_mm: number;
+    h_mm: number;
+    layer: string;
+  }>;
+  routing: Array<{
+    x1_mm: number;
+    y1_mm: number;
+    x2_mm: number;
+    y2_mm: number;
+    layer: string;
+  }>;
+  mounting_holes: Array<{
+    x_mm: number;
+    y_mm: number;
+    drill_mm: number;
+  }>;
+};
+
+export type ProjectSummary = {
+  id: string;
+  name: string;
+  title: string;
+  prompt: string;
+  status: string;
+  board_width_mm: number;
+  board_height_mm: number;
+  layers: number;
+  confidence_score: number;
+  bom_total_usd: number;
+  bom_total_inr: number;
+  part_count: number;
+  net_count: number;
+  version_count: number;
+  is_public: boolean;
+  share_enabled: boolean;
+  updated_at: string;
+  created_at: string;
+  preview?: ProjectPreviewLayout | null;
+};
 
 export type Part = {
   ref: string;
@@ -136,6 +188,10 @@ export type DesignState = {
 
   // ── Reroute in-progress flag ──────────────────────────────────────────
   rerouteInProgress: boolean;
+  /** Currently selected design alternative ID (persisted across tab switches) */
+  selectedAlternativeId: string;
+  /** Current project ID (set on load/generate) */
+  projectId: string | null;
 };
 
 /* ------------------------------------------------------------------ */
@@ -221,12 +277,17 @@ function layoutDataToParts(layout: LayoutData): { parts: Part[]; nets: Net[] } {
       sy,
       sw: geo.w,
       sh: geo.h,
-      // PCB coords in svg units (PX_PER_MM conversion)
-      // comp.x_mm / y_mm is footprint origin/center in KiCad
-      px: Math.round((comp.x_mm - comp.w_mm / 2) * PX_PER_MM),
-      py: Math.round((comp.y_mm - comp.h_mm / 2) * PX_PER_MM),
-      pw: Math.max(geo.pw, Math.round(comp.w_mm * PX_PER_MM)),
-      ph: Math.max(geo.ph, Math.round(comp.h_mm * PX_PER_MM)),
+      // PCB coords in svg units (PX_PER_MM conversion).
+      // In computed layouts, comp.x_mm/y_mm is the top-left corner (matching pads & traces).
+      // In raw KiCad pcbnew layouts, comp.x_mm/y_mm is the footprint center.
+      px: Math.round(
+        (layout.data_source === "kicad" ? comp.x_mm - comp.w_mm / 2 : comp.x_mm) * PX_PER_MM,
+      ),
+      py: Math.round(
+        (layout.data_source === "kicad" ? comp.y_mm - comp.h_mm / 2 : comp.y_mm) * PX_PER_MM,
+      ),
+      pw: Math.max(8, Math.round(comp.w_mm * PX_PER_MM)),
+      ph: Math.max(6, Math.round(comp.h_mm * PX_PER_MM)),
       z: geo.z,
       pins: geo.pins,
       side: comp.layer === "B.Cu" ? "bottom" : "top",
@@ -321,6 +382,8 @@ function blankState(): DesignState {
     threeDError: null,
 
     rerouteInProgress: false,
+    selectedAlternativeId: "A",
+    projectId: null,
   };
 }
 
@@ -774,6 +837,90 @@ function applyDesignState(ds: Record<string, unknown>): Partial<DesignState> {
   };
 }
 
+let copilotAbort: AbortController | null = null;
+
+export function stopGeneration() {
+  if (!state.gen.active && !state.verifying && !copilotAbort) return;
+  genToken++;
+  if (copilotAbort) {
+    copilotAbort.abort();
+    copilotAbort = null;
+  }
+  const partialStages = state.gen.stages.map((s) =>
+    s.status === "active" ? { ...s, status: "pending" as const } : s,
+  );
+  set({
+    verifying: false,
+    gen: { ...state.gen, active: false, stages: partialStages },
+    blockDiagramStatus: state.blockDiagramStatus === "loading" ? "idle" : state.blockDiagramStatus,
+    schematicStatus: state.schematicStatus === "loading" ? "idle" : state.schematicStatus,
+    pcbLayoutStatus: state.pcbLayoutStatus === "loading" ? "idle" : state.pcbLayoutStatus,
+    threeDStatus: state.threeDStatus === "loading" ? "idle" : state.threeDStatus,
+    meta:
+      state.meta.title === "Generating…"
+        ? { ...state.meta, title: "Stopped" }
+        : state.meta,
+  });
+  pushChat("system", "Generation stopped by user.");
+}
+
+/**
+ * Interactive Gemini-powered Copilot turn against the active PCB project.
+ * Handles engineering Q&A, live edits (auto re-route + re-verify), or
+ * seamless handoff to full generation when the user requests a new board.
+ */
+export async function runCopilotChat(message: string, projectId: string) {
+  const trimmed = message.trim();
+  if (!trimmed || !projectId) return;
+
+  pushChat("user", trimmed);
+  const ctrl = new AbortController();
+  copilotAbort = ctrl;
+  set({ verifying: true });
+
+  try {
+    const res = await apiPost<{
+      mode: "answer" | "edit" | "regenerate";
+      reply: string;
+      actions?: string[];
+      updated_design_state?: Record<string, unknown> | null;
+    }>(`/projects/${projectId}/chat`, { message: trimmed }, ctrl.signal);
+
+    if (ctrl.signal.aborted) return;
+
+    if (res.mode === "regenerate") {
+      set({ verifying: false });
+      copilotAbort = null;
+      pushChat("system", res.reply || "Starting a new board design…");
+      void runGeneration(trimmed, projectId);
+      return;
+    }
+
+    if (res.mode === "edit" && res.updated_design_state) {
+      const patch = applyDesignState(res.updated_design_state);
+      set({ ...patch, verifying: false });
+      const actionList = res.actions?.length ? `\n• ${res.actions.join("\n• ")}` : "";
+      pushChat("system", `${res.reply}${actionList}`);
+      return;
+    }
+
+    set({ verifying: false });
+    pushChat("system", res.reply || "Done.");
+  } catch (err) {
+    if (ctrl.signal.aborted) return;
+    set({ verifying: false });
+    const msg =
+      err instanceof ApiNetworkError
+        ? `Cannot reach backend at ${API_BASE}. Make sure the server is running.`
+        : err instanceof Error
+          ? err.message
+          : String(err);
+    pushChat("system", `⚠️ ${msg}`);
+  } finally {
+    if (copilotAbort === ctrl) copilotAbort = null;
+  }
+}
+
 export async function runGeneration(prompt: string, projectId?: string) {
   const token = ++genToken;
   const started = performance.now();
@@ -892,6 +1039,7 @@ export async function runGeneration(prompt: string, projectId?: string) {
 
     if (tick) window.clearInterval(tick);
     if (pollTick) window.clearInterval(pollTick);
+    if (genToken !== token) return;
     if (generationError) throw new Error(generationError);
 
     if (finalStatus === "failed") {
@@ -913,6 +1061,7 @@ export async function runGeneration(prompt: string, projectId?: string) {
   } catch (err) {
     if (tick) window.clearInterval(tick);
     if (pollTick) window.clearInterval(pollTick);
+    if (genToken !== token) return;
 
     // Distinguish network failure from server-side generation failure
     let userMsg: string;
@@ -959,13 +1108,23 @@ export async function runGeneration(prompt: string, projectId?: string) {
  * Load an existing project by ID from the backend API.
  * Restores its exact PCB, schematic, layout and 3D state, or leaves a blank canvas if new.
  */
-export async function loadProject(projectId: string) {
+export function appendChatNote(role: ChatEntry["role"], text: string) {
+  pushChat(role, text);
+}
+
+export async function loadProject(projectId: string, force = false) {
   if (!projectId) return;
   // If generation is actively running, never clobber or reset it
   if (state.gen.active) return;
 
+  // Keep current project state if already loaded and populated (unless force-refreshing)
+  if (!force && state.projectId === projectId && (state.parts.length > 0 || state.architecture)) {
+    return;
+  }
+
   // Clear any leftover in-memory design state from previous projects
   resetDesign();
+  set({ projectId });
 
   set({
     blockDiagramStatus: "loading",
@@ -991,12 +1150,17 @@ export async function loadProject(projectId: string) {
       });
       set({
         ...patch,
+        projectId: proj.id || projectId,
         meta: {
           title: proj.name || proj.prompt || "PCB Design",
-          slug: "",
+          slug: (proj.name || "")
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, "-")
+            .replace(/^-|-$/g, "")
+            .slice(0, 24),
           summary: "",
           prompt: proj.prompt || "",
-          layers: 2,
+          layers: (patch.layout?.layers === 4 ? 4 : 2),
           requirements: [],
         },
       });
@@ -1007,6 +1171,7 @@ export async function loadProject(projectId: string) {
     } else {
       // Empty/uninitialized project workspace
       set({
+        projectId,
         blockDiagramStatus: "idle",
         schematicStatus: "idle",
         pcbLayoutStatus: "idle",
@@ -1016,11 +1181,69 @@ export async function loadProject(projectId: string) {
   } catch {
     // Project not yet created in backend — leave idle blank workspace
     set({
+      projectId,
       blockDiagramStatus: "idle",
       schematicStatus: "idle",
       pcbLayoutStatus: "idle",
       threeDStatus: "idle",
     });
+  }
+}
+
+export function selectAlternative(id: string) {
+  set({ selectedAlternativeId: id });
+}
+
+export async function listSavedProjects(limit = 24): Promise<ProjectSummary[]> {
+  try {
+    const data = await apiGet<{ projects: ProjectSummary[] }>(`/projects?limit=${limit}`);
+    return data?.projects ?? [];
+  } catch {
+    return [];
+  }
+}
+
+export async function deleteSavedProject(projectId: string): Promise<boolean> {
+  try {
+    const res = await apiDelete<{ ok: boolean }>(`/projects/${projectId}`);
+    return Boolean(res?.ok);
+  } catch {
+    return false;
+  }
+}
+
+export async function shareProject(
+  projectId: string,
+): Promise<{ ok: boolean; share_token?: string; path?: string } | null> {
+  try {
+    return await apiPost<{ ok: boolean; share_token: string; path: string }>(
+      `/projects/${projectId}/share`,
+      {},
+    );
+  } catch {
+    return null;
+  }
+}
+
+export async function saveUiState(
+  projectId: string | undefined,
+  patch: Partial<{
+    active_stage: string;
+    active_canvas_tab: string;
+    active_inspector_tab: string;
+    selected_part_ref: string;
+    solder_mask_color: string;
+    pcb_view_mode: string;
+    snap_to_grid: boolean;
+    show_nets_sidebar: boolean;
+    hidden_nets: string[];
+  }>,
+) {
+  if (!projectId) return;
+  try {
+    await apiPatch(`/projects/${projectId}/ui-state`, patch);
+  } catch {
+    // Best-effort UI preference persistence
   }
 }
 

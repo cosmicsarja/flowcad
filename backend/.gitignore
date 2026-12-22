@@ -10,3 +10,8 @@ tmp/
 *.zip
 *.gbr
 *.drl
+kicad_packages3d/
+kicad_footprints/
+kicad_library_tools/
+kicad_footprints/
+kicad_library_tools/

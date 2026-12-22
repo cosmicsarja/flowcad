@@ -193,6 +193,9 @@ class VerifyInput(BaseModel):
     pcb_path: str
     netlist_path: Optional[str] = None
     project_id: Optional[str] = None
+    layout_data: Optional[dict[str, Any]] = None
+    netlist_data: Optional[dict[str, Any]] = None
+    components_data: Optional[dict[str, Any]] = None
 
 
 class VerificationOutput(BaseModel):

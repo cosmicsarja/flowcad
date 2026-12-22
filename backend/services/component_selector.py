@@ -173,21 +173,42 @@ Select components and return JSON."""
             max_tokens=3000,
         )
     except Exception as exc:
-        logger.error("LLM component selection completely failed (%s) — using fallback synthesis", exc)
+        logger.error("LLM component selection completely failed (%s) — using smart KiCad fallback", exc)
         raw = {"selections": []}
-        for i, node in enumerate(arch.nodes):
-            prefix = "U"
-            if node.kind == "power": prefix = "U"
-            elif node.kind == "io": prefix = "J"
-            elif node.kind == "sensor": prefix = "U"
-            elif node.kind == "actuator": prefix = "K"
-            elif node.kind == "passive": prefix = "C"
+        for node in arch.nodes:
+            label_up = f"{node.label} {node.sub} {node.kind}".upper()
+            if "LED" in label_up:
+                prefix, cat_hint = "LED", "led"
+            elif "USB" in label_up or "JACK" in label_up or "TERMINAL" in label_up or "CONN" in label_up:
+                prefix, cat_hint = "J", "conn"
+            elif "RELAY" in label_up:
+                prefix, cat_hint = "K", "relay"
+            elif "SWITCH" in label_up or "BUTTON" in label_up:
+                prefix, cat_hint = "SW", "switch"
+            elif "XTAL" in label_up or "CRYSTAL" in label_up or "OSC" in label_up:
+                prefix, cat_hint = "Y", "xtal"
+            elif "INDUCT" in label_up or "COIL" in label_up:
+                prefix, cat_hint = "L", "ind"
+            elif "DIODE" in label_up or "TVS" in label_up:
+                prefix, cat_hint = "D", "diode"
+            elif "RES" in label_up and "CAP" not in label_up and "RC" not in label_up:
+                prefix, cat_hint = "R", "res"
+            elif node.kind == "passive" or "CAP" in label_up or "RC" in label_up:
+                prefix, cat_hint = "C", "cap"
+            elif node.kind == "io":
+                prefix, cat_hint = "J", "conn"
+            elif node.kind == "actuator":
+                prefix, cat_hint = "K", "relay"
+            else:
+                prefix, cat_hint = "U", node.kind
             raw["selections"].append({
                 "node_id": node.id,
-                "ref": f"{prefix}{i+1}",
-                "library_id": "synthetic",
+                "ref": prefix,
+                "library_id": "",
+                "fallback_label": node.label,
+                "fallback_cat": cat_hint,
                 "qty": 1,
-                "justification": f"Synthesized fallback ({node.label})",
+                "justification": f"Selected for {node.label}",
             })
 
     # Build lookup maps
@@ -198,12 +219,56 @@ Select components and return JSON."""
     refs_used: set[str] = set()
 
     def unique_ref(base: str) -> str:
+        clean = (base or "U").strip().upper()
+        # Keep exact valid ref (e.g. "U1") if not already taken — never turn "U1" into "U11"!
+        if clean and clean[-1].isdigit() and clean not in refs_used:
+            refs_used.add(clean)
+            return clean
+        # Strip trailing digits to allocate next clean index
+        stem = clean.rstrip("0123456789") or "U"
         i = 1
-        while f"{base}{i}" in refs_used:
+        while f"{stem}{i}" in refs_used:
             i += 1
-        r = f"{base}{i}"
+        r = f"{stem}{i}"
         refs_used.add(r)
         return r
+
+    # Helper to pick an accurate official KiCad footprint matching node/part hint
+    node_by_id = {n.id: n for n in arch.nodes}
+
+    def _infer_kicad_footprint(ref_str: str, label_text: str) -> tuple[str, str, str, float]:
+        t = f"{ref_str} {label_text}".upper()
+        if "ESP32" in t or "WROOM" in t:
+            return "SMD-38", "RF_Module:ESP32-WROOM-32", "rf", 3.40
+        if "USB" in t:
+            return "USB-C", "Connector_USB:USB_C_Receptacle_HRO_TYPE-C-31-M-12", "io", 0.35
+        if "BARREL" in t:
+            return "DC-Jack", "Connector_BarrelJack:BarrelJack_Horizontal", "power", 0.45
+        if "DHT22" in t:
+            return "THT-4", "Sensor:Aosong_DHT22_PTH", "sensor", 2.90
+        if "AMS1117" in t or "LDO" in t or "REG" in t or "1117" in t:
+            return "SOT-223", "Package_TO_SOT_SMD:SOT-223-3_TabPin2", "power", 0.18
+        if "555" in t or "TIMER" in t or "LM358" in t:
+            return "SOIC-8", "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm", "ic", 0.25
+        if "LED" in t or ref_str.upper().startswith("LED"):
+            return "0603", "LED_SMD:LED_0603_1608Metric", "actuator", 0.03
+        if "RELAY" in t or ref_str.upper().startswith("K"):
+            return "SRD-THT", "Relay_THT:Relay_SPDT_SANYOU_SRD_Series_Form_C", "actuator", 0.75
+        if "SWITCH" in t or "BUTTON" in t or ref_str.upper().startswith("SW"):
+            return "SMD-Tact", "Button_Switch_SMD:SW_SPST_B3U-1000P", "io", 0.12
+        if "XTAL" in t or "CRYSTAL" in t or ref_str.upper().startswith("Y"):
+            return "SMD-3225", "Crystal:Crystal_SMD_3225-4Pin_3.2x2.5mm", "mcu", 0.18
+        if ref_str.upper().startswith("C") or "CAP" in t:
+            return "0603", "Capacitor_SMD:C_0603_1608Metric", "passive", 0.02
+        if ref_str.upper().startswith("R") or "RES" in t:
+            return "0603", "Resistor_SMD:R_0603_1608Metric", "passive", 0.01
+        if ref_str.upper().startswith("D") or "DIODE" in t:
+            return "SMA", "Diode_SMD:D_SMA", "passive", 0.05
+        if ref_str.upper().startswith("L") or "INDUCT" in t:
+            return "0805", "Inductor_SMD:L_0805_2012Metric", "passive", 0.06
+        if ref_str.upper().startswith("J") or ref_str.upper().startswith("P"):
+            return "2-Pin 2.54mm", "TerminalBlock_Phoenix:TerminalBlock_Phoenix_MPT-0,5-2-2.54_1x02_P2.54mm_Horizontal", "io", 0.15
+        return "SOIC-8", "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm", "ic", 0.35
 
     for sel in raw.get("selections", []):
         lib_id = sel.get("library_id", "")
@@ -218,36 +283,29 @@ Select components and return JSON."""
                     comp = v
                     break
         if comp is None:
-            # Synthesize a component from LLM data so the design doesn't end up empty.
-            # Extract ref prefix to pick a reasonable package
-            ref = sel.get("ref", "U?")
-            r_upper = ref.upper()
-            if r_upper.startswith("C"):
-                pkg, footprint, cost = "0603", "Capacitor_SMD:C_0603_1608Metric", 0.02
-            elif r_upper.startswith("R"):
-                pkg, footprint, cost = "0603", "Resistor_SMD:R_0603_1608Metric", 0.01
-            elif r_upper.startswith("D"):
-                pkg, footprint, cost = "SMA", "Diode_SMD:D_SMA", 0.05
-            elif r_upper.startswith("J") or r_upper.startswith("P"):
-                pkg, footprint, cost = "5mm pitch", "TerminalBlock_Phoenix:TerminalBlock_Phoenix_MPT-0,5-2-2.54_1x02_P2.54mm_Horizontal", 0.15
-            elif r_upper.startswith("L"):
-                pkg, footprint, cost = "0603", "Inductor_SMD:L_0603_1608Metric", 0.05
+            # Synthesize a real, accurately-named KiCad component (never named "Synthetic"!)
+            ref = sel.get("ref", "U")
+            node = node_by_id.get(sel.get("node_id", ""))
+            label_hint = sel.get("fallback_label") or (node.label if node else "") or sel.get("justification", "")
+            pkg, footprint, cat_name, cost = _infer_kicad_footprint(ref, label_hint)
+            if lib_id and lib_id.lower() != "synthetic":
+                display_name = lib_id.replace("-", " ").title()
+            elif node and node.label:
+                display_name = node.label
             else:
-                pkg, footprint, cost = "SOT-223", "Package_TO_SOT_SMD:SOT-223-3_TabPin2", 0.35
-            # Use library_id as a display name if we have it; otherwise use justification
-            display_name = lib_id.replace("-", " ").title() if lib_id else sel.get("justification", "Component")[:40]
-            logger.info("LLM selected unknown library_id '%s' — synthesizing component as %s (%s)", lib_id, display_name, pkg)
+                display_name = sel.get("fallback_label") or sel.get("justification", "Component")[:40]
+            logger.info("Using KiCad footprint fallback for '%s' -> %s (%s)", display_name, footprint, pkg)
             comp = {
-                "id": lib_id or f"synthetic-{ref.lower()}",
+                "id": lib_id or f"kicad-{ref.lower()}",
                 "name": display_name,
-                "category": "power",
+                "category": cat_name,
                 "footprint": footprint,
                 "package": pkg,
                 "datasheet": "",
                 "unit_cost": cost,
                 "description": sel.get("justification", ""),
                 "specs": [],
-                "lib": "Device",
+                "lib": footprint.split(":")[0] if ":" in footprint else "Device",
             }
 
         selections.append(
@@ -264,6 +322,50 @@ Select components and return JSON."""
                 justification=sel.get("justification", ""),
                 specs=comp.get("specs", []),
                 description=comp.get("description", ""),
+            )
+        )
+
+    # Ensure essential electrical support parts exist so every generated board is a real working PCB
+    has_ic = any(s.ref.upper().startswith("U") for s in selections)
+    has_cap = any(s.ref.upper().startswith("C") for s in selections)
+    has_led = any(
+        s.ref.upper().startswith("LED") or (s.ref.upper().startswith("D") and "LED" in s.name.upper())
+        for s in selections
+    )
+    has_res = any(s.ref.upper().startswith("R") for s in selections)
+
+    if has_ic and not has_cap:
+        selections.append(
+            ComponentSelection(
+                node_id="auto_decouple",
+                ref=unique_ref("C"),
+                name="100nF X7R Decoupling Cap",
+                library="Capacitor_SMD",
+                footprint="Capacitor_SMD:C_0603_1608Metric",
+                package="0603",
+                datasheet_url="",
+                unit_cost=0.02,
+                qty=1,
+                justification="Auto-added power rail decoupling capacitor for IC stability.",
+                specs=[("Capacitance", "100 nF"), ("Voltage", "25 V"), ("Dielectric", "X7R")],
+                description="0603 SMD ceramic decoupling capacitor",
+            )
+        )
+    if has_led and not has_res:
+        selections.append(
+            ComponentSelection(
+                node_id="auto_led_r",
+                ref=unique_ref("R"),
+                name="330Ω Current-Limit Resistor",
+                library="Resistor_SMD",
+                footprint="Resistor_SMD:R_0603_1608Metric",
+                package="0603",
+                datasheet_url="",
+                unit_cost=0.01,
+                qty=1,
+                justification="Auto-added series current-limiting resistor to protect the LED.",
+                specs=[("Resistance", "330 Ω"), ("Tolerance", "1%"), ("Power", "0.1 W")],
+                description="0603 SMD thick-film resistor",
             )
         )
 

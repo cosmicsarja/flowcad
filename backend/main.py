@@ -92,6 +92,7 @@ from routers.export import router as export_router
 from routers.edit import router as edit_router
 # Orchestration + project CRUD
 from routers.projects import router as projects_router
+from routers.models3d import router as models3d_router
 # Backward-compat: full pipeline chained endpoint
 from routers.pipeline import router as pipeline_router
 
@@ -108,6 +109,7 @@ app.include_router(export_router)
 app.include_router(edit_router)
 # Orchestration
 app.include_router(projects_router)
+app.include_router(models3d_router)
 # Legacy chain endpoint
 app.include_router(pipeline_router)
 

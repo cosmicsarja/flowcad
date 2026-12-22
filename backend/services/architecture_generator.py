@@ -59,9 +59,15 @@ Layout rules:
 - All x/y/w/h are integer SVG units
 
 Electrical rules:
-- IMPORTANT: If there is NO microcontroller in the design (e.g. pure power supply, AC-DC converter), do NOT include an MCU node — use power, passive, and actuator nodes only
+- IMPORTANT: Always design a COMPLETE, REAL, WORKING electronic circuit — never omit essential support parts!
+- If there is NO microcontroller in the design (e.g. pure power supply, AC-DC converter, NE555 LED blinker), do NOT include an MCU node — use power, ic/passive, and actuator nodes only
+- For a simple LED blinker: include Power Input (e.g. USB-C / 2-pin 5V header) → Timer/Oscillator IC (e.g. NE555 SOIC-8) + Decoupling Cap (100nF) + Timing RC Network (resistors + cap) → 330Ω Current-Limiting Resistor → Indicator LED
+- ALWAYS include a 100nF decoupling capacitor node connected between the power rail and GND whenever an active IC or regulator is present
+- ALWAYS include a 330Ω current-limiting resistor node in series with any LED
+- ALWAYS include explicit GND return edges from power input/regulators/active blocks/output loads to ground
+- Never label a voltage regulator as a connector, or a relay as a tactile switch
 - For AC-DC converters: include AC input node → bridge rectifier → filter capacitor → regulator → DC output
-- For MCU designs: power input → regulator → MCU → sensors/actuators
+- For MCU designs: power input → regulator → decoupling caps → MCU → sensors/actuators
 - Power flows from input to output via regulators/converters
 - Use net names like: AC_L, AC_N, DC_BUS, +5V, +3V3, GND, GPIO<n>, I2C, SPI, UART
 - kind must be exactly one of: power, mcu, sensor, actuator, io, passive

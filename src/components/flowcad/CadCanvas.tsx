@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ZoomIn, ZoomOut, Maximize2, Grid3x3, Move } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -20,6 +20,7 @@ const MAX = 5;
 export function CadCanvas({
   viewBox,
   gridClass = "cad-grid-fine",
+  defaultGridDots = true,
   onBackgroundClick,
   statusLeft,
   statusRight,
@@ -27,6 +28,7 @@ export function CadCanvas({
 }: {
   viewBox: string;
   gridClass?: string;
+  defaultGridDots?: boolean;
   onBackgroundClick?: () => void;
   statusLeft?: ReactNode;
   statusRight?: ReactNode;
@@ -34,9 +36,10 @@ export function CadCanvas({
 }) {
   const svgRef = useRef<SVGSVGElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
+  const patternId = useId();
   const [zoom, setZoom] = useState(1);
   const [off, setOff] = useState({ x: 0, y: 0 });
-  const [snap, setSnap] = useState(true);
+  const [snap, setSnap] = useState(defaultGridDots);
   const [panning, setPanning] = useState(false);
   const stateRef = useRef({ zoom, off });
   stateRef.current = { zoom, off };
@@ -131,7 +134,7 @@ export function CadCanvas({
         preserveAspectRatio="xMidYMid meet"
       >
         <defs>
-          <pattern id="snapdots" width={GRID} height={GRID} patternUnits="userSpaceOnUse">
+          <pattern id={patternId} width={GRID} height={GRID} patternUnits="userSpaceOnUse">
             <circle cx="0.5" cy="0.5" r="0.6" className="fill-muted-foreground/45" />
           </pattern>
         </defs>
@@ -150,7 +153,7 @@ export function CadCanvas({
               y={-200}
               width={2400}
               height={1800}
-              fill="url(#snapdots)"
+              fill={`url(#${patternId})`}
               pointerEvents="none"
             />
           )}
@@ -169,26 +172,26 @@ export function CadCanvas({
         </div>
       )}
 
-      <div className="absolute right-3 bottom-3 flex items-center gap-1 rounded-lg border border-border bg-panel/90 p-1 backdrop-blur">
+      <div className="absolute right-3 bottom-3 flex items-center gap-1 rounded-xl border border-border bg-panel/95 p-1.5 shadow-sm backdrop-blur">
         <CanvasBtn label="Zoom out" onClick={() => zoomAtCenter(1 / 1.25)}>
-          <ZoomOut className="size-3.5" />
+          <ZoomOut className="size-4" />
         </CanvasBtn>
-        <span className="w-11 text-center font-mono text-[10px] text-teal">
+        <span className="w-12 text-center font-mono text-[11px] font-semibold text-teal">
           {Math.round(zoom * 100)}%
         </span>
         <CanvasBtn label="Zoom in" onClick={() => zoomAtCenter(1.25)}>
-          <ZoomIn className="size-3.5" />
+          <ZoomIn className="size-4" />
         </CanvasBtn>
         <CanvasBtn label="Fit to screen" onClick={reset}>
-          <Maximize2 className="size-3.5" />
+          <Maximize2 className="size-4" />
         </CanvasBtn>
         <CanvasBtn label="Toggle snap to grid" active={snap} onClick={() => setSnap((s) => !s)}>
-          <Grid3x3 className="size-3.5" />
+          <Grid3x3 className="size-4" />
         </CanvasBtn>
       </div>
 
-      <div className="pointer-events-none absolute bottom-3 left-3 hidden items-center gap-1.5 font-mono text-[10px] text-muted-foreground sm:flex">
-        <Move className="size-3" /> drag empty space to pan · scroll to zoom · snap{" "}
+      <div className="pointer-events-none absolute bottom-3 left-3 hidden items-center gap-1.5 rounded-lg border border-border bg-panel/90 px-2.5 py-1 font-mono text-[11px] text-muted-foreground sm:flex">
+        <Move className="size-3.5" /> drag empty space to pan · scroll to zoom · snap{" "}
         {snap ? "on" : "off"}
       </div>
     </div>
@@ -210,6 +213,7 @@ export function CanvasBtn({
     <button
       type="button"
       aria-label={label}
+      aria-pressed={active}
       title={label}
       onClick={onClick}
       className={cn(

@@ -1,398 +1,316 @@
-import { useEffect, useRef, useState, useCallback } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import {
-  RotateCcw,
-  ZoomIn,
-  ZoomOut,
-  Box,
   AlertTriangle,
-  Loader2,
-  Move3d,
-  Play,
-  Pause,
-  Layers,
-  Sparkles,
-  ArrowUp,
   ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
+  Box,
   Compass,
   Cpu,
+  Eye,
+  Layers,
+  Loader2,
+  Move3d,
+  Pause,
+  Play,
+  RotateCcw,
+  Ruler,
+  SlidersHorizontal,
+  Sparkles,
+  Upload,
+  X,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import { CanvasBtn } from "./CadCanvas";
-import { useDesign } from "@/lib/design-store";
-import { type LayoutData } from "@/lib/layout-types";
+import { selectPart, useDesign, type Part } from "@/lib/design-store";
+import { API_BASE } from "@/lib/api";
+import { loadStepFile, loadStepModel } from "@/lib/step-loader";
+import type { LayoutData, PlacedComponent } from "@/lib/layout-types";
+import {
+  createPcbMaterialLibrary,
+  SOLDER_MASK_PALETTES,
+  type PcbMaterialLibrary,
+  type SolderMaskColor,
+} from "@/lib/pcb-materials";
+import {
+  resolveComponentSpec,
+  type ComponentModelSpec,
+} from "@/lib/pcb-model-registry";
+import { buildRealisticComponent } from "@/lib/pcb-component-builder";
 import { cn } from "@/lib/utils";
 
 /* ------------------------------------------------------------------ */
-/* Solder-mask Color Palettes                                         */
+/* Layer Visibility State                                              */
 /* ------------------------------------------------------------------ */
 
-export type SolderMaskColor = "green" | "black" | "blue" | "red" | "purple";
-
-interface MaskPalette {
-  name: string;
-  hex: string;
-  threeColor: number;
-  roughness: number;
-  metalness: number;
-}
-
-const SOLDER_MASK_PALETTES: Record<SolderMaskColor, MaskPalette> = {
-  green: {
-    name: "Classic Green",
-    hex: "#1A5336",
-    threeColor: 0x1a5336,
-    roughness: 0.35,
-    metalness: 0.05,
-  },
-  black: {
-    name: "Matte Black",
-    hex: "#18181b",
-    threeColor: 0x18181b,
-    roughness: 0.55,
-    metalness: 0.02,
-  },
-  blue: {
-    name: "Royal Blue",
-    hex: "#0F3D78",
-    threeColor: 0x0f3d78,
-    roughness: 0.35,
-    metalness: 0.05,
-  },
-  red: {
-    name: "Crimson Red",
-    hex: "#8B1E1E",
-    threeColor: 0x8b1e1e,
-    roughness: 0.35,
-    metalness: 0.05,
-  },
-  purple: {
-    name: "Signature Purple",
-    hex: "#4A154B",
-    threeColor: 0x4a154b,
-    roughness: 0.35,
-    metalness: 0.05,
-  },
+type LayerVisibility = {
+  topComponents: boolean;
+  bottomComponents: boolean;
+  soldermask: boolean;
+  copper: boolean;
+  padsVias: boolean;
+  silkscreen: boolean;
+  fr4Core: boolean;
+  labShadow: boolean;
 };
 
+const DEFAULT_LAYERS: LayerVisibility = {
+  topComponents: true,
+  bottomComponents: true,
+  soldermask: true,
+  copper: true,
+  padsVias: true,
+  silkscreen: true,
+  fr4Core: true,
+  labShadow: true,
+};
+
+const LAYER_LABELS: Array<{ key: keyof LayerVisibility; label: string }> = [
+  { key: "topComponents", label: "Top Components (F.Cu)" },
+  { key: "bottomComponents", label: "Bottom Components (B.Cu)" },
+  { key: "soldermask", label: "Solder Mask" },
+  { key: "copper", label: "Copper Traces" },
+  { key: "padsVias", label: "Pads & Vias" },
+  { key: "silkscreen", label: "Silkscreen" },
+  { key: "fr4Core", label: "FR-4 Core" },
+  { key: "labShadow", label: "Lab Contact Shadow" },
+];
+
+type CameraPreset = "iso" | "top" | "bottom" | "front" | "side";
+type LoadState = "idle" | "loading" | "ready" | "error";
+
 /* ------------------------------------------------------------------ */
-/* Three.js Studio Scene Helpers                                      */
+/* Board Geometry Helpers                                              */
 /* ------------------------------------------------------------------ */
 
-function buildScene(): {
-  scene: THREE.Scene;
-  camera: THREE.PerspectiveCamera;
-  ambientLight: THREE.AmbientLight;
-  hemisphereLight: THREE.HemisphereLight;
-  keyLight: THREE.DirectionalLight;
-  fillLight: THREE.DirectionalLight;
-  rimLight: THREE.DirectionalLight;
-  bottomLight: THREE.DirectionalLight;
-} {
-  const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0xf4f6f9);
+function createBoardShape(
+  bw: number,
+  bh: number,
+  radius: number,
+  holes: Array<{ x_mm: number; y_mm: number; drill_mm: number }>,
+): THREE.Shape {
+  const r = Math.min(radius, bw * 0.14, bh * 0.14);
+  const s = new THREE.Shape();
+  s.moveTo(r, 0);
+  s.lineTo(bw - r, 0);
+  s.quadraticCurveTo(bw, 0, bw, r);
+  s.lineTo(bw, bh - r);
+  s.quadraticCurveTo(bw, bh, bw - r, bh);
+  s.lineTo(r, bh);
+  s.quadraticCurveTo(0, bh, 0, bh - r);
+  s.lineTo(0, r);
+  s.quadraticCurveTo(0, 0, r, 0);
 
-  const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 5000);
-  camera.position.set(60, 70, 80);
-
-  // Soft ambient & studio hemisphere lighting
-  const ambientLight = new THREE.AmbientLight(0xffffff, 0.65);
-  scene.add(ambientLight);
-
-  const hemisphereLight = new THREE.HemisphereLight(0xffffff, 0xdce3ec, 0.85);
-  scene.add(hemisphereLight);
-
-  // Primary directional key light with soft shadows
-  const keyLight = new THREE.DirectionalLight(0xffffff, 1.6);
-  keyLight.position.set(80, 130, 90);
-  keyLight.castShadow = true;
-  keyLight.shadow.mapSize.width = 2048;
-  keyLight.shadow.mapSize.height = 2048;
-  keyLight.shadow.camera.near = 1;
-  keyLight.shadow.camera.far = 800;
-  keyLight.shadow.bias = -0.0001;
-  scene.add(keyLight);
-
-  // Secondary fill light
-  const fillLight = new THREE.DirectionalLight(0xdce7f5, 0.9);
-  fillLight.position.set(-80, 70, -70);
-  scene.add(fillLight);
-
-  // Rim light for component silhouette highlights
-  const rimLight = new THREE.DirectionalLight(0x4adfe3, 0.35);
-  rimLight.position.set(0, 90, -100);
-  scene.add(rimLight);
-
-  // Dedicated bottom fill light — ensures bottom copper (B.Cu) and pads are clearly visible
-  const bottomLight = new THREE.DirectionalLight(0xffffff, 0.7);
-  bottomLight.position.set(0, -90, 0);
-  scene.add(bottomLight);
-
-  return {
-    scene,
-    camera,
-    ambientLight,
-    hemisphereLight,
-    keyLight,
-    fillLight,
-    rimLight,
-    bottomLight,
-  };
+  for (const mh of holes) {
+    const cx = mh.x_mm / 1000;
+    const cy = mh.y_mm / 1000;
+    const hr = Math.max(0.00045, (mh.drill_mm || 2.0) / 2000);
+    if (cx - hr > 0.0003 && cx + hr < bw - 0.0003 && cy - hr > 0.0003 && cy + hr < bh - 0.0003) {
+      const hole = new THREE.Path();
+      hole.absarc(cx, cy, hr, 0, Math.PI * 2, true);
+      s.holes.push(hole);
+    }
+  }
+  return s;
 }
 
-/* ------------------------------------------------------------------ */
-/* Realistic Dimensioned Fallback Component Factory (Req 9)            */
-/* ------------------------------------------------------------------ */
+function buildSilkscreenTexture(
+  bwMm: number,
+  bhMm: number,
+  cornerRadiusMm: number,
+  parts: Part[],
+  layers: number,
+  silkColor: string,
+  thicknessMm: number,
+): THREE.CanvasTexture {
+  const pxPerMm = 20;
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(256, Math.round(bwMm * pxPerMm));
+  canvas.height = Math.max(256, Math.round(bhMm * pxPerMm));
+  const ctx = canvas.getContext("2d")!;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-function createFallbackComponent(comp: {
-  ref: string;
-  name: string;
-  footprint: string;
-  w_mm: number;
-  h_mm: number;
-}): THREE.Group {
-  const group = new THREE.Group();
-  group.name = comp.ref;
+  const inset = 0.65 * pxPerMm;
+  const r = Math.max(0.5, cornerRadiusMm - 0.6) * pxPerMm;
+  ctx.strokeStyle = silkColor;
+  ctx.globalAlpha = 0.72;
+  ctx.lineWidth = Math.max(2, 0.14 * pxPerMm);
+  ctx.beginPath();
+  ctx.roundRect(inset, inset, canvas.width - inset * 2, canvas.height - inset * 2, r);
+  ctx.stroke();
 
-  const ref = comp.ref.toUpperCase();
-  const name = (comp.name || "").toUpperCase();
-  const fp = (comp.footprint || "").toUpperCase();
+  ctx.globalAlpha = 0.92;
+  ctx.fillStyle = silkColor;
+  ctx.font = `600 ${Math.round(1.1 * pxPerMm)}px 'JetBrains Mono', ui-monospace, monospace`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
 
-  // Dimensions in meters (since KiCad GLB scene uses 1 unit = 1m)
-  const wm = Math.max(0.0012, (comp.w_mm || 2.0) / 1000);
-  const hm = Math.max(0.0008, (comp.h_mm || 1.6) / 1000);
+  for (const p of parts) {
+    if (p.side === "bottom") continue;
+    const xMm = p.px / 9;
+    const yMm = p.py / 9;
+    const wMm = Math.max(1.2, p.pw / 9);
+    const hMm = Math.max(1.0, p.ph / 9);
+    const cx = (xMm + wMm / 2) * pxPerMm;
+    const cy = (yMm + hMm / 2) * pxPerMm;
+    const rw = wMm * pxPerMm;
+    const rh = hMm * pxPerMm;
 
-  if (ref.startsWith("R") || name.includes("RESISTOR")) {
-    // ── Surface Mount Resistor ────────────────────────────
-    const bodyHeight = 0.0006;
-    const bodyGeo = new THREE.BoxGeometry(wm * 0.65, bodyHeight, hm * 0.9);
-    const bodyMat = new THREE.MeshStandardMaterial({
-      color: 0x1f1f23,
-      roughness: 0.8,
-      metalness: 0.1,
-    });
-    const body = new THREE.Mesh(bodyGeo, bodyMat);
-    body.position.y = bodyHeight / 2;
-    body.castShadow = true;
-    body.receiveShadow = true;
-    group.add(body);
+    ctx.save();
+    ctx.translate(cx, cy);
+    if (p.rotation) ctx.rotate((p.rotation * Math.PI) / 180);
+    ctx.strokeStyle = silkColor;
+    ctx.globalAlpha = 0.5;
+    ctx.lineWidth = Math.max(1.4, 0.11 * pxPerMm);
+    ctx.strokeRect(-rw / 2, -rh / 2, rw, rh);
 
-    // Silver tinned end-caps
-    const capGeo = new THREE.BoxGeometry(wm * 0.18, bodyHeight * 1.05, hm * 0.95);
-    const capMat = new THREE.MeshStandardMaterial({
-      color: 0xd8dde4,
-      metalness: 0.95,
-      roughness: 0.2,
-    });
-    const cap1 = new THREE.Mesh(capGeo, capMat);
-    cap1.position.set(-wm * 0.41, bodyHeight / 2, 0);
-    cap1.castShadow = true;
-    group.add(cap1);
-
-    const cap2 = new THREE.Mesh(capGeo, capMat);
-    cap2.position.set(wm * 0.41, bodyHeight / 2, 0);
-    cap2.castShadow = true;
-    group.add(cap2);
-  } else if (ref.startsWith("C") || name.includes("CAP")) {
-    // ── Capacitor ─────────────────────────────────────────
-    const isTht = fp.includes("THT") || fp.includes("RADIAL") || wm > 0.006;
-    if (isTht) {
-      // Cylindrical aluminum can
-      const radius = Math.min(wm, hm) * 0.45;
-      const height = 0.008; // 8mm
-      const canGeo = new THREE.CylinderGeometry(radius, radius, height, 24);
-      const canMat = new THREE.MeshStandardMaterial({
-        color: 0x1a2e3b,
-        metalness: 0.8,
-        roughness: 0.3,
-      });
-      const can = new THREE.Mesh(canGeo, canMat);
-      can.position.y = height / 2;
-      can.castShadow = true;
-      group.add(can);
-
-      // Silver top vent
-      const topGeo = new THREE.CylinderGeometry(radius * 0.95, radius * 0.95, height * 0.05, 24);
-      const topMat = new THREE.MeshStandardMaterial({
-        color: 0xd0d5dc,
-        metalness: 0.95,
-        roughness: 0.15,
-      });
-      const top = new THREE.Mesh(topGeo, topMat);
-      top.position.y = height + (height * 0.05) / 2;
-      group.add(top);
-    } else {
-      // SMD Ceramic Cap (tan ceramic body)
-      const bodyHeight = 0.0008;
-      const bodyGeo = new THREE.BoxGeometry(wm * 0.65, bodyHeight, hm * 0.9);
-      const bodyMat = new THREE.MeshStandardMaterial({
-        color: 0x9b7a54,
-        roughness: 0.5,
-        metalness: 0.1,
-      });
-      const body = new THREE.Mesh(bodyGeo, bodyMat);
-      body.position.y = bodyHeight / 2;
-      body.castShadow = true;
-      group.add(body);
-
-      const capGeo = new THREE.BoxGeometry(wm * 0.18, bodyHeight * 1.05, hm * 0.95);
-      const capMat = new THREE.MeshStandardMaterial({
-        color: 0xd8dde4,
-        metalness: 0.95,
-        roughness: 0.2,
-      });
-      const cap1 = new THREE.Mesh(capGeo, capMat);
-      cap1.position.set(-wm * 0.41, bodyHeight / 2, 0);
-      group.add(cap1);
-
-      const cap2 = new THREE.Mesh(capGeo, capMat);
-      cap2.position.set(wm * 0.41, bodyHeight / 2, 0);
-      group.add(cap2);
-    }
-  } else if (ref.startsWith("D") || ref.startsWith("LED") || name.includes("LED")) {
-    // ── LED / Diode ───────────────────────────────────────
-    const bodyHeight = 0.0009;
-    const isLed = ref.startsWith("LED") || name.includes("LED");
-    const lensGeo = new THREE.BoxGeometry(wm * 0.7, bodyHeight, hm * 0.85);
-    const lensMat = new THREE.MeshPhysicalMaterial({
-      color: isLed ? 0x22c55e : 0x1f1f23,
-      roughness: 0.25,
-      metalness: 0.1,
-      clearcoat: 0.8,
-      clearcoatRoughness: 0.1,
-      emissive: isLed ? 0x054015 : 0x000000,
-    });
-    const lens = new THREE.Mesh(lensGeo, lensMat);
-    lens.position.y = bodyHeight / 2;
-    lens.castShadow = true;
-    group.add(lens);
-
-    // Cathode marker
-    const markGeo = new THREE.BoxGeometry(wm * 0.15, bodyHeight * 1.05, hm * 0.85);
-    const markMat = new THREE.MeshStandardMaterial({
-      color: 0x10b981,
-      roughness: 0.4,
-    });
-    const mark = new THREE.Mesh(markGeo, markMat);
-    mark.position.set(-wm * 0.38, bodyHeight / 2, 0);
-    group.add(mark);
-  } else if (
-    ref.startsWith("J") ||
-    ref.startsWith("P") ||
-    name.includes("CONN") ||
-    name.includes("TERMINAL")
-  ) {
-    // ── Connector / Terminal Block ────────────────────────
-    const height = 0.0065;
-    const housingGeo = new THREE.BoxGeometry(wm, height, hm);
-    const housingMat = new THREE.MeshStandardMaterial({
-      color: name.includes("TERMINAL") ? 0x1e7e34 : 0x20242a,
-      roughness: 0.4,
-      metalness: 0.1,
-    });
-    const housing = new THREE.Mesh(housingGeo, housingMat);
-    housing.position.y = height / 2;
-    housing.castShadow = true;
-    housing.receiveShadow = true;
-    group.add(housing);
-
-    // Terminal pins
-    const pinGeo = new THREE.CylinderGeometry(
-      Math.min(wm, hm) * 0.15,
-      Math.min(wm, hm) * 0.15,
-      height * 0.15,
-      12,
-    );
-    const pinMat = new THREE.MeshStandardMaterial({
-      color: 0xcca030,
-      metalness: 0.9,
-      roughness: 0.25,
-    });
-    const p1 = new THREE.Mesh(pinGeo, pinMat);
-    p1.position.set(-wm * 0.25, height + (height * 0.15) / 2, 0);
-    group.add(p1);
-    const p2 = new THREE.Mesh(pinGeo, pinMat);
-    p2.position.set(wm * 0.25, height + (height * 0.15) / 2, 0);
-    group.add(p2);
-  } else if (ref.startsWith("U") || name.includes("IC")) {
-    // ── IC / Microcontroller / Regulator ──────────────────
-    const isDip = fp.includes("DIP") || wm > 0.015;
-    const bodyHeight = isDip ? 0.0035 : 0.0016;
-    const bodyGeo = new THREE.BoxGeometry(wm * 0.85, bodyHeight, hm * 0.85);
-    const bodyMat = new THREE.MeshStandardMaterial({
-      color: 0x18181b,
-      roughness: 0.65,
-      metalness: 0.15,
-    });
-    const body = new THREE.Mesh(bodyGeo, bodyMat);
-    body.position.y = bodyHeight / 2;
-    body.castShadow = true;
-    body.receiveShadow = true;
-    group.add(body);
-
-    // Pin 1 dot
-    const dotGeo = new THREE.CylinderGeometry(wm * 0.04, wm * 0.04, bodyHeight * 0.05, 12);
-    const dotMat = new THREE.MeshStandardMaterial({
-      color: 0xe4e4e7,
-      roughness: 0.5,
-    });
-    const dot = new THREE.Mesh(dotGeo, dotMat);
-    dot.position.set(-wm * 0.35, bodyHeight + (bodyHeight * 0.05) / 2, -hm * 0.35);
-    group.add(dot);
-
-    // Lead pins
-    const pinMat = new THREE.MeshStandardMaterial({
-      color: 0xd8dde4,
-      metalness: 0.95,
-      roughness: 0.18,
-    });
-    const pinCount = Math.max(4, Math.min(16, Math.round(wm * 1000)));
-    const step = (wm * 0.8) / (pinCount / 2);
-    for (let i = 0; i < pinCount / 2; i++) {
-      const px = -wm * 0.35 + i * step;
-      const pinL = new THREE.Mesh(
-        new THREE.BoxGeometry(step * 0.5, bodyHeight * 0.3, hm * 0.15),
-        pinMat,
-      );
-      pinL.position.set(px, bodyHeight * 0.2, -hm * 0.48);
-      group.add(pinL);
-
-      const pinR = new THREE.Mesh(
-        new THREE.BoxGeometry(step * 0.5, bodyHeight * 0.3, hm * 0.15),
-        pinMat,
-      );
-      pinR.position.set(px, bodyHeight * 0.2, hm * 0.48);
-      group.add(pinR);
-    }
-  } else {
-    // ── Generic SMD / THT Component ───────────────────────
-    const bodyHeight = 0.0014;
-    const bodyGeo = new THREE.BoxGeometry(wm * 0.85, bodyHeight, hm * 0.85);
-    const bodyMat = new THREE.MeshStandardMaterial({
-      color: 0x27272a,
-      roughness: 0.5,
-      metalness: 0.3,
-    });
-    const body = new THREE.Mesh(bodyGeo, bodyMat);
-    body.position.y = bodyHeight / 2;
-    body.castShadow = true;
-    body.receiveShadow = true;
-    group.add(body);
+    ctx.globalAlpha = 0.95;
+    ctx.beginPath();
+    ctx.arc(-rw / 2 - 0.35 * pxPerMm, -rh / 2, Math.max(2, 0.24 * pxPerMm), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillText(p.ref, 0, -rh / 2 - 0.85 * pxPerMm);
+    ctx.restore();
   }
 
-  return group;
+  ctx.globalAlpha = 0.68;
+  ctx.textAlign = "left";
+  ctx.font = `500 ${Math.round(0.8 * pxPerMm)}px 'JetBrains Mono', ui-monospace, monospace`;
+  ctx.fillText(
+    `FLOWCAD · ${bwMm.toFixed(1)}×${bhMm.toFixed(1)}MM · ${layers}L FR-4 · ${thicknessMm.toFixed(1)}MM`,
+    1.8 * pxPerMm,
+    canvas.height - 1.3 * pxPerMm,
+  );
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
 }
 
-/**
- * Build a complete procedural 3D PCB substrate (FR4 + solder mask, copper traces,
- * HASL pads, vias, and corner mounting holes) in meters (1 unit = 1m) so it
- * matches KiCad GLB scale(1000, 1000, 1000).
- */
+function makeDimensionLabel(text: string, isDark: boolean, scaleHint = 2.8): THREE.Sprite {
+  const canvas = document.createElement("canvas");
+  canvas.width = 256;
+  canvas.height = 64;
+  const ctx = canvas.getContext("2d")!;
+  ctx.fillStyle = isDark ? "rgba(15, 22, 35, 0.9)" : "rgba(202, 213, 226, 0.94)";
+  ctx.fillRect(14, 10, 228, 44);
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = isDark ? "#e2e8f0" : "#1e293b";
+  ctx.font = "600 28px 'Inter', ui-sans-serif, system-ui, sans-serif";
+  ctx.fillText(text, 128, 32);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  const mat = new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true });
+  const sprite = new THREE.Sprite(mat);
+  sprite.name = "pcb_dimension_label";
+  sprite.renderOrder = 999;
+  sprite.scale.set(scaleHint * 4, scaleHint, 1);
+  return sprite;
+}
+
+function buildDimensionOverlay(
+  bwMm: number,
+  bhMm: number,
+  thicknessMm: number,
+  isDark: boolean,
+): THREE.Group {
+  const g = new THREE.Group();
+  g.name = "pcb_dimensions_overlay";
+  const halfW = bwMm / 2;
+  const halfH = bhMm / 2;
+  const yBase = thicknessMm / 2;
+  const maxSide = Math.max(bwMm, bhMm);
+  const offset = Math.max(4.2, Math.min(7.5, maxSide * 0.1));
+  const labelH = Math.max(2.1, Math.min(3.0, maxSide * 0.052));
+  const tick = 0.85;
+
+  const lineMat = new THREE.LineBasicMaterial({
+    color: isDark ? 0x94a3b8 : 0x334155,
+    depthTest: false,
+    transparent: true,
+    opacity: 0.78,
+  });
+
+  const addLine = (pts: THREE.Vector3[]) => {
+    const ln = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), lineMat);
+    ln.renderOrder = 998;
+    g.add(ln);
+  };
+
+  // Width
+  const zDim = halfH + offset;
+  addLine([new THREE.Vector3(-halfW, yBase, halfH + 0.5), new THREE.Vector3(-halfW, yBase, zDim + tick)]);
+  addLine([new THREE.Vector3(halfW, yBase, halfH + 0.5), new THREE.Vector3(halfW, yBase, zDim + tick)]);
+  addLine([new THREE.Vector3(-halfW, yBase, zDim), new THREE.Vector3(halfW, yBase, zDim)]);
+  addLine([new THREE.Vector3(-halfW - tick * 0.5, yBase, zDim + tick * 0.5), new THREE.Vector3(-halfW + tick * 0.5, yBase, zDim - tick * 0.5)]);
+  addLine([new THREE.Vector3(halfW - tick * 0.5, yBase, zDim + tick * 0.5), new THREE.Vector3(halfW + tick * 0.5, yBase, zDim - tick * 0.5)]);
+  const wLabel = makeDimensionLabel(`${bwMm.toFixed(1)}mm`, isDark, labelH);
+  wLabel.position.set(0, yBase + 0.3, zDim);
+  g.add(wLabel);
+
+  // Length
+  const xDim = halfW + offset;
+  addLine([new THREE.Vector3(halfW + 0.5, yBase, -halfH), new THREE.Vector3(xDim + tick, yBase, -halfH)]);
+  addLine([new THREE.Vector3(halfW + 0.5, yBase, halfH), new THREE.Vector3(xDim + tick, yBase, halfH)]);
+  addLine([new THREE.Vector3(xDim, yBase, -halfH), new THREE.Vector3(xDim, yBase, halfH)]);
+  addLine([new THREE.Vector3(xDim - tick * 0.5, yBase, -halfH + tick * 0.5), new THREE.Vector3(xDim + tick * 0.5, yBase, -halfH - tick * 0.5)]);
+  addLine([new THREE.Vector3(xDim - tick * 0.5, yBase, halfH + tick * 0.5), new THREE.Vector3(xDim + tick * 0.5, yBase, halfH - tick * 0.5)]);
+  const hLabel = makeDimensionLabel(`${bhMm.toFixed(1)}mm`, isDark, labelH);
+  hLabel.position.set(xDim, yBase + 0.3, 0);
+  g.add(hLabel);
+
+  // Thickness
+  const tX = -halfW - 2.4;
+  const tZ = halfH;
+  addLine([new THREE.Vector3(-halfW - 0.4, -thicknessMm / 2, tZ), new THREE.Vector3(tX - 0.5, -thicknessMm / 2, tZ)]);
+  addLine([new THREE.Vector3(-halfW - 0.4, thicknessMm / 2, tZ), new THREE.Vector3(tX - 0.5, thicknessMm / 2, tZ)]);
+  addLine([new THREE.Vector3(tX, -thicknessMm / 2 - 1.0, tZ), new THREE.Vector3(tX, thicknessMm / 2 + 1.0, tZ)]);
+  const tLabel = makeDimensionLabel(`${thicknessMm.toFixed(1)}mm`, isDark, labelH * 0.85);
+  tLabel.position.set(tX - 3.6, thicknessMm / 2 + 1.0, tZ);
+  g.add(tLabel);
+
+  return g;
+}
+
+/* ------------------------------------------------------------------ */
+/* Procedural Manufacturing-Grade PCB Substrate                        */
+/* ------------------------------------------------------------------ */
+
+interface SubstrateResult {
+  group: THREE.Group;
+  cornerRadiusMm: number;
+  holes: Array<{ x_mm: number; y_mm: number; drill_mm: number }>;
+  thicknessMm: number;
+  layerGroups: {
+    fr4Core: THREE.Object3D[];
+    soldermaskTop: THREE.Object3D[];
+    soldermaskBot: THREE.Object3D[];
+    copperTop: THREE.Object3D[];
+    copperBot: THREE.Object3D[];
+    padsTop: THREE.Object3D[];
+    padsBot: THREE.Object3D[];
+    vias: THREE.Object3D[];
+    silkscreen: THREE.Object3D[];
+  };
+  silkPlane: THREE.Mesh;
+}
+
 function buildProceduralPcbSubstrate(
   layout: LayoutData | null,
   board: { w: number; h: number },
-): THREE.Group {
+  parts: Part[],
+  mats: PcbMaterialLibrary,
+  maskKey: SolderMaskColor,
+): SubstrateResult {
   const boardGroup = new THREE.Group();
   boardGroup.name = "procedural_pcb_board";
 
@@ -400,141 +318,223 @@ function buildProceduralPcbSubstrate(
   const bhMm = layout?.board_h_mm || board.h || 45;
   const bw = bwMm / 1000;
   const bh = bhMm / 1000;
-  const thickness = 0.0016; // 1.6 mm FR4
+  const thicknessMm = 1.0;
+  const coreThk = 0.00092;
+  const maskThk = 0.00004;
+  const totalThk = coreThk + maskThk * 2;
+  const cornerRadiusMm = Math.min(2.0, Math.min(bwMm, bhMm) * 0.1);
+  const cornerRadius = cornerRadiusMm / 1000;
 
-  // 1. Main PCB substrate + solder mask
-  const subGeo = new THREE.BoxGeometry(bw, thickness, bh);
-  const subMat = new THREE.MeshStandardMaterial({
-    color: 0x1a5336,
-    roughness: 0.42,
-    metalness: 0.05,
+  const minSide = Math.min(bwMm, bhMm);
+  const targetDrill = minSide < 42 ? 1.6 : minSide < 68 ? 2.0 : 2.8;
+  const edgeSetback = minSide < 42 ? 2.8 : minSide < 68 ? 3.4 : 4.0;
+  const rawHoles =
+    layout?.mounting_holes && layout.mounting_holes.length > 0
+      ? layout.mounting_holes
+      : [
+          { x_mm: edgeSetback, y_mm: edgeSetback, drill_mm: targetDrill },
+          { x_mm: bwMm - edgeSetback, y_mm: edgeSetback, drill_mm: targetDrill },
+          { x_mm: edgeSetback, y_mm: bhMm - edgeSetback, drill_mm: targetDrill },
+          { x_mm: bwMm - edgeSetback, y_mm: bhMm - edgeSetback, drill_mm: targetDrill },
+        ];
+  const holes = rawHoles.map((mh) => ({
+    x_mm: Math.min(Math.max(mh.x_mm, edgeSetback), bwMm - edgeSetback),
+    y_mm: Math.min(Math.max(mh.y_mm, edgeSetback), bhMm - edgeSetback),
+    drill_mm: Math.min(mh.drill_mm || targetDrill, targetDrill),
+  }));
+
+  const boardShape = createBoardShape(bw, bh, cornerRadius, holes);
+  const palette = SOLDER_MASK_PALETTES[maskKey];
+
+  const layerGroups: SubstrateResult["layerGroups"] = {
+    fr4Core: [],
+    soldermaskTop: [],
+    soldermaskBot: [],
+    copperTop: [],
+    copperBot: [],
+    padsTop: [],
+    padsBot: [],
+    vias: [],
+    silkscreen: [],
+  };
+
+  const extrudeIntoXZ = (depth: number, yBottom: number, mat: THREE.Material, name: string) => {
+    const geo = new THREE.ExtrudeGeometry(boardShape, {
+      depth,
+      bevelEnabled: false,
+      curveSegments: 20,
+    });
+    // Normalize UVs into meters-scaled space for realistic woven FR-4 texture tiling
+    const uv = geo.attributes["uv"];
+    if (uv) {
+      for (let i = 0; i < uv.count; i++) {
+        uv.setXY(i, uv.getX(i) * 40, uv.getY(i) * 40);
+      }
+      uv.needsUpdate = true;
+    }
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.name = name;
+    mesh.rotation.x = Math.PI / 2;
+    mesh.position.y = yBottom + depth;
+    mesh.userData["baseY"] = mesh.position.y;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    return mesh;
+  };
+
+  // 1. Woven FR-4 fiberglass core
+  const fr4Mesh = extrudeIntoXZ(coreThk, maskThk, mats.fr4Mat, "fr4_fiberglass_core");
+  boardGroup.add(fr4Mesh);
+  layerGroups.fr4Core.push(fr4Mesh);
+
+  // 2. Top & bottom satin/matte soldermask layers with clearcoat
+  const maskMatTop = new THREE.MeshPhysicalMaterial({
+    color: palette.threeColor,
+    roughness: palette.roughness,
+    metalness: palette.metalness,
+    clearcoat: palette.clearcoat,
+    clearcoatRoughness: palette.clearcoatRoughness,
   });
-  const subMesh = new THREE.Mesh(subGeo, subMat);
-  subMesh.name = "pcb_soldermask";
-  subMesh.position.set(bw / 2, thickness / 2, bh / 2);
-  subMesh.castShadow = true;
-  subMesh.receiveShadow = true;
-  boardGroup.add(subMesh);
+  const maskMatBot = maskMatTop.clone();
+  const topMask = extrudeIntoXZ(maskThk, maskThk + coreThk, maskMatTop, "pcb_soldermask_top");
+  const botMask = extrudeIntoXZ(maskThk, 0, maskMatBot, "pcb_soldermask_bot");
+  boardGroup.add(topMask, botMask);
+  layerGroups.soldermaskTop.push(topMask);
+  layerGroups.soldermaskBot.push(botMask);
 
-  // 2. Copper edge bevel / FR4 core visual rim
-  const rimGeo = new THREE.BoxGeometry(bw * 1.001, thickness * 0.65, bh * 1.001);
-  const rimMat = new THREE.MeshStandardMaterial({
-    color: 0x8b7d5b, // FR4 fiberglass core edge
-    roughness: 0.7,
-    metalness: 0.0,
-  });
-  const rimMesh = new THREE.Mesh(rimGeo, rimMat);
-  rimMesh.name = "fr4_core";
-  rimMesh.position.set(bw / 2, thickness / 2, bh / 2);
-  boardGroup.add(rimMesh);
-
-  // 3. Copper traces from layout.routing
+  // 3. Under-mask copper traces (1 oz = 35 µm)
   if (layout?.routing && layout.routing.length > 0) {
-    const copperMat = new THREE.MeshStandardMaterial({
-      color: 0xb87333,
-      metalness: 0.95,
-      roughness: 0.22,
+    const traceMat = new THREE.MeshPhysicalMaterial({
+      color: palette.traceColor,
+      metalness: 0.2,
+      roughness: 0.28,
+      clearcoat: palette.clearcoat,
+      clearcoatRoughness: palette.clearcoatRoughness,
     });
     for (const seg of layout.routing) {
       const dx = (seg.x2_mm - seg.x1_mm) / 1000;
       const dz = (seg.y2_mm - seg.y1_mm) / 1000;
       const len = Math.hypot(dx, dz);
       if (len < 1e-6) continue;
-      const w = Math.max(0.00018, (seg.width_mm || 0.25) / 1000);
-      const trackGeo = new THREE.BoxGeometry(len + w * 0.5, 0.000035, w);
-      const track = new THREE.Mesh(trackGeo, copperMat);
+      const w = Math.max(0.00038, (seg.width_mm || 0.35) / 1000);
+      const track = new THREE.Mesh(new THREE.BoxGeometry(len + w * 0.65, 0.00005, w), traceMat);
       track.name = "copper_track";
       const isBottom = seg.layer === "B.Cu";
-      track.position.set(
-        ((seg.x1_mm + seg.x2_mm) / 2) / 1000,
-        isBottom ? -0.00002 : thickness + 0.00002,
-        ((seg.y1_mm + seg.y2_mm) / 2) / 1000,
-      );
+      const py = isBottom ? -0.000035 : totalThk + 0.000035;
+      track.position.set((seg.x1_mm + seg.x2_mm) / 2000, py, (seg.y1_mm + seg.y2_mm) / 2000);
+      track.userData["baseY"] = py;
       track.rotation.y = -Math.atan2(dz, dx);
       boardGroup.add(track);
+      (isBottom ? layerGroups.copperBot : layerGroups.copperTop).push(track);
     }
   }
 
-  // 4. SMD / THT Pads
+  // 4. Reflective HASL solder pads
   if (layout?.pads && layout.pads.length > 0) {
-    const padMat = new THREE.MeshStandardMaterial({
-      color: 0xd4d8df,
-      metalness: 0.95,
-      roughness: 0.18,
-    });
     for (const pad of layout.pads) {
-      const pw = Math.max(0.0003, (pad.w_mm || 0.6) / 1000);
-      const ph = Math.max(0.0003, (pad.h_mm || 0.6) / 1000);
-      const padGeo = new THREE.BoxGeometry(pw, 0.00004, ph);
-      const padMesh = new THREE.Mesh(padGeo, padMat);
+      const pw = Math.max(0.00035, (pad.w_mm || 0.6) / 1000);
+      const ph = Math.max(0.00035, (pad.h_mm || 0.6) / 1000);
+      const padMesh = new THREE.Mesh(new THREE.BoxGeometry(pw, 0.000042, ph), mats.haslSolderMat);
       padMesh.name = "pcb_pad";
       const isBottom = pad.layer === "B.Cu";
-      padMesh.position.set(
-        pad.x_mm / 1000,
-        isBottom ? -0.000025 : thickness + 0.000025,
-        pad.y_mm / 1000,
-      );
+      const py = isBottom ? -0.00006 : totalThk + 0.00006;
+      padMesh.position.set(pad.x_mm / 1000, py, pad.y_mm / 1000);
+      padMesh.userData["baseY"] = py;
       boardGroup.add(padMesh);
+      (isBottom ? layerGroups.padsBot : layerGroups.padsTop).push(padMesh);
     }
   }
 
-  // 5. Vias
+  // 5. Plated vias (ENIG gold annular ring + dark drilled bore)
   if (layout?.vias && layout.vias.length > 0) {
-    const viaMat = new THREE.MeshStandardMaterial({
-      color: 0xd4d8df,
-      metalness: 0.95,
-      roughness: 0.2,
-    });
     for (const via of layout.vias) {
-      const r = Math.max(0.00025, (via.outer_mm || 0.6) / 2000);
-      const viaGeo = new THREE.CylinderGeometry(r, r, thickness + 0.00006, 12);
-      const viaMesh = new THREE.Mesh(viaGeo, viaMat);
+      const rOuter = Math.max(0.0003, (via.outer_mm || 0.6) / 2000);
+      const rDrill = Math.max(0.00015, (via.drill_mm || 0.3) / 2000);
+      const viaMesh = new THREE.Mesh(
+        new THREE.CylinderGeometry(rOuter, rOuter, totalThk + 0.00005, 16),
+        mats.enigGoldMat,
+      );
       viaMesh.name = "pcb_via";
-      viaMesh.position.set(via.x_mm / 1000, thickness / 2, via.y_mm / 1000);
+      viaMesh.position.set(via.x_mm / 1000, totalThk / 2, via.y_mm / 1000);
+      viaMesh.userData["baseY"] = totalThk / 2;
       boardGroup.add(viaMesh);
+      layerGroups.vias.push(viaMesh);
+
+      const boreMesh = new THREE.Mesh(
+        new THREE.CylinderGeometry(rDrill, rDrill, totalThk + 0.00007, 14),
+        mats.darkBoreMat,
+      );
+      boreMesh.name = "via_drill_bore";
+      boreMesh.position.set(via.x_mm / 1000, totalThk / 2, via.y_mm / 1000);
+      boreMesh.userData["baseY"] = totalThk / 2;
+      boardGroup.add(boreMesh);
+      layerGroups.vias.push(boreMesh);
     }
   }
 
-  // 6. Corner Mounting Holes
-  const holes =
-    layout?.mounting_holes && layout.mounting_holes.length > 0
-      ? layout.mounting_holes
-      : [
-          { x_mm: 3.5, y_mm: 3.5, drill_mm: 3.2 },
-          { x_mm: bwMm - 3.5, y_mm: 3.5, drill_mm: 3.2 },
-          { x_mm: 3.5, y_mm: bhMm - 3.5, drill_mm: 3.2 },
-          { x_mm: bwMm - 3.5, y_mm: bhMm - 3.5, drill_mm: 3.2 },
-        ];
-  const ringMat = new THREE.MeshStandardMaterial({
-    color: 0xd4af37,
-    metalness: 0.95,
-    roughness: 0.2,
-  });
-  const boreMat = new THREE.MeshStandardMaterial({
-    color: 0xe2e8f0,
-    roughness: 0.9,
-    metalness: 0.0,
-  });
+  // 6. Hollow ENIG gold plated mounting holes
   for (const mh of holes) {
-    const rDrill = Math.max(0.001, (mh.drill_mm || 3.2) / 2000);
-    const rRing = rDrill * 1.45;
-    const ringGeo = new THREE.CylinderGeometry(rRing, rRing, thickness + 0.00004, 20);
-    const ringMesh = new THREE.Mesh(ringGeo, ringMat);
-    ringMesh.name = "pcb_pad";
-    ringMesh.position.set(mh.x_mm / 1000, thickness / 2, mh.y_mm / 1000);
-    boardGroup.add(ringMesh);
+    const rDrill = Math.max(0.00045, (mh.drill_mm || targetDrill) / 2000);
+    const rRing = rDrill * 1.28;
+    const ringGeo = new THREE.RingGeometry(rDrill, rRing, 32);
 
-    const boreGeo = new THREE.CylinderGeometry(rDrill, rDrill, thickness + 0.00008, 20);
-    const boreMesh = new THREE.Mesh(boreGeo, boreMat);
-    boreMesh.position.set(mh.x_mm / 1000, thickness / 2, mh.y_mm / 1000);
-    boardGroup.add(boreMesh);
+    const topRing = new THREE.Mesh(ringGeo, mats.enigGoldMat);
+    topRing.name = "mounting_ring_gold";
+    topRing.rotation.x = -Math.PI / 2;
+    topRing.position.set(mh.x_mm / 1000, totalThk + 0.000025, mh.y_mm / 1000);
+    topRing.userData["baseY"] = topRing.position.y;
+    boardGroup.add(topRing);
+    layerGroups.soldermaskTop.push(topRing);
+
+    const botRing = new THREE.Mesh(ringGeo, mats.enigGoldMat);
+    botRing.name = "mounting_ring_gold";
+    botRing.rotation.x = Math.PI / 2;
+    botRing.position.set(mh.x_mm / 1000, -0.000025, mh.y_mm / 1000);
+    botRing.userData["baseY"] = botRing.position.y;
+    boardGroup.add(botRing);
+    layerGroups.soldermaskBot.push(botRing);
+
+    const wall = new THREE.Mesh(
+      new THREE.CylinderGeometry(rDrill, rDrill, totalThk, 32, 1, true),
+      mats.enigGoldMat,
+    );
+    wall.name = "mounting_hole_barrel";
+    wall.position.set(mh.x_mm / 1000, totalThk / 2, mh.y_mm / 1000);
+    wall.userData["baseY"] = totalThk / 2;
+    boardGroup.add(wall);
+    layerGroups.fr4Core.push(wall);
   }
 
-  return boardGroup;
+  // 7. High-DPI Silkscreen overlay
+  const silkTex = buildSilkscreenTexture(
+    bwMm,
+    bhMm,
+    cornerRadiusMm,
+    parts,
+    layout?.layers ?? 2,
+    palette.silkColor,
+    thicknessMm,
+  );
+  const silkMat = new THREE.MeshBasicMaterial({
+    map: silkTex,
+    transparent: true,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+  });
+  const silkPlane = new THREE.Mesh(new THREE.PlaneGeometry(bw, bh), silkMat);
+  silkPlane.name = "pcb_silkscreen_overlay";
+  silkPlane.rotation.x = -Math.PI / 2;
+  silkPlane.position.set(bw / 2, totalThk + 0.00009, bh / 2);
+  silkPlane.userData["baseY"] = silkPlane.position.y;
+  boardGroup.add(silkPlane);
+  layerGroups.silkscreen.push(silkPlane);
+
+  return { group: boardGroup, cornerRadiusMm, holes, thicknessMm, layerGroups, silkPlane };
 }
 
 /* ------------------------------------------------------------------ */
-/* Status Overlays                                                    */
+/* Status Overlays                                                     */
 /* ------------------------------------------------------------------ */
 
 function LoadingOverlay({ message }: { message: string }) {
@@ -542,14 +542,14 @@ function LoadingOverlay({ message }: { message: string }) {
     <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-background/85 backdrop-blur-sm">
       <div className="relative">
         <Loader2 className="size-9 animate-spin text-teal" />
-        <div className="absolute inset-0 rounded-full bg-teal/20 blur-xl animate-pulse" />
+        <div className="absolute inset-0 animate-pulse rounded-full bg-teal/20 blur-xl" />
       </div>
-      <div className="flex flex-col items-center gap-1.5 text-center px-4">
-        <span className="font-mono text-[12px] font-semibold text-teal tracking-wider uppercase">
+      <div className="flex flex-col items-center gap-1.5 px-4 text-center">
+        <span className="font-mono text-[12px] font-semibold tracking-wider text-teal uppercase">
           {message}
         </span>
-        <span className="font-mono text-[11px] text-muted-foreground max-w-sm">
-          Rendering authentic KiCad 3D STEP components, solder mask, and physical copper traces…
+        <span className="max-w-sm font-mono text-[11px] text-muted-foreground">
+          Building studio PBR environment, woven FR-4 stackup, copper traces, and footprint-aware 3D models…
         </span>
       </div>
     </div>
@@ -558,24 +558,17 @@ function LoadingOverlay({ message }: { message: string }) {
 
 function UnavailableOverlay({ message }: { message: string }) {
   return (
-    <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-4 bg-background p-4">
-      <div className="flex flex-col items-center gap-3 rounded-2xl border border-border/60 bg-panel/50 p-8 text-center backdrop-blur-sm max-w-md shadow-2xl">
+    <div className="absolute inset-0 z-10 flex flex-col items-center justify-center bg-background p-4">
+      <div className="glass-panel flex max-w-md flex-col items-center gap-3 rounded-2xl p-8 text-center">
         <div className="flex size-12 items-center justify-center rounded-full border border-border bg-panel">
           <AlertTriangle className="size-6 text-warn" />
         </div>
-        <div className="flex flex-col gap-1.5">
-          <span className="font-mono text-[13px] font-semibold text-foreground">
-            3D PCB Model Not Yet Generated
-          </span>
-          <span className="font-mono text-[11px] text-muted-foreground leading-relaxed">
-            {message}
-          </span>
-        </div>
-        <div className="rounded-lg border border-border/50 bg-background/50 px-4 py-2 mt-2">
-          <span className="font-mono text-[10px] text-muted-foreground">
-            Complete the routing & export stage to render the physical KiCad 3D board.
-          </span>
-        </div>
+        <span className="font-mono text-[13px] font-semibold text-foreground">
+          3D PCB Model Not Yet Generated
+        </span>
+        <span className="font-mono text-[11px] leading-relaxed text-muted-foreground">
+          {message}
+        </span>
       </div>
     </div>
   );
@@ -583,16 +576,17 @@ function UnavailableOverlay({ message }: { message: string }) {
 
 function ErrorOverlay({ message, onRetry }: { message: string; onRetry: () => void }) {
   return (
-    <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-4 bg-background p-4">
-      <div className="flex flex-col items-center gap-3 rounded-2xl border border-destructive/40 bg-destructive/5 p-8 text-center max-w-md shadow-2xl">
+    <div className="absolute inset-0 z-10 flex flex-col items-center justify-center bg-background p-4">
+      <div className="flex max-w-md flex-col items-center gap-3 rounded-2xl border border-destructive/40 bg-destructive/5 p-8 text-center shadow-sm">
         <AlertTriangle className="size-8 text-destructive" />
         <span className="font-mono text-[13px] font-semibold text-destructive">
           3D Model Render Error
         </span>
-        <span className="font-mono text-[11px] text-destructive/80 leading-relaxed">{message}</span>
+        <span className="font-mono text-[11px] leading-relaxed text-destructive/80">{message}</span>
         <button
+          type="button"
           onClick={onRetry}
-          className="mt-3 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-1.5 font-mono text-[11px] text-destructive hover:bg-destructive/20 transition-colors"
+          className="mt-3 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-1.5 font-mono text-[11px] text-destructive transition-colors hover:bg-destructive/20"
         >
           Retry 3D Load
         </button>
@@ -602,40 +596,90 @@ function ErrorOverlay({ message, onRetry }: { message: string; onRetry: () => vo
 }
 
 /* ------------------------------------------------------------------ */
-/* Main 3D PCB View Component                                          */
+/* Main Photorealistic 3D PCB Viewer                                   */
 /* ------------------------------------------------------------------ */
-
-type LoadState = "idle" | "loading" | "ready" | "error";
 
 export function ThreeDView() {
   const d = useDesign();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Three.js instances
+  // Three.js core refs
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
+  const matsRef = useRef<PcbMaterialLibrary | null>(null);
   const modelRef = useRef<THREE.Group | null>(null);
+  const dimOverlayRef = useRef<THREE.Group | null>(null);
+  const benchShadowRef = useRef<THREE.Mesh | null>(null);
+  const layerGroupsRef = useRef<SubstrateResult["layerGroups"] | null>(null);
+  const silkPlaneRef = useRef<THREE.Mesh | null>(null);
+  const componentMapRef = useRef<Map<string, THREE.Group>>(new Map());
+  const specsMapRef = useRef<Map<string, ComponentModelSpec>>(new Map());
+  const selectHaloRef = useRef<THREE.BoxHelper | null>(null);
+  const hoverHaloRef = useRef<THREE.BoxHelper | null>(null);
+  const boardDimsRef = useRef<{
+    w: number;
+    h: number;
+    thickness: number;
+    cornerRadius: number;
+    layers: number;
+    maxDim: number;
+  } | null>(null);
+  const hoveredRefLatest = useRef<string | null>(null);
+  const isOrbitingRef = useRef<boolean>(false);
   const animFrameRef = useRef<number>(0);
 
-  // State
+  // Smooth camera transition ref
+  const camAnimRef = useRef<{
+    active: boolean;
+    targetPos: THREE.Vector3;
+    targetUp: THREE.Vector3;
+    targetLook: THREE.Vector3;
+  }>({
+    active: false,
+    targetPos: new THREE.Vector3(),
+    targetUp: new THREE.Vector3(0, 1, 0),
+    targetLook: new THREE.Vector3(),
+  });
+
+  // UI state
   const [loadState, setLoadState] = useState<LoadState>("idle");
-  const [loadMessage, setLoadMessage] = useState<string>("Loading 3D PCB Model");
+  const [loadMessage, setLoadMessage] = useState("Loading 3D PCB Model");
   const [loadError, setLoadError] = useState<string | null>(null);
   const [solderMaskColor, setSolderMaskColor] = useState<SolderMaskColor>("green");
-  const [autoRotate, setAutoRotate] = useState<boolean>(false);
-  const [wireframe, setWireframe] = useState<boolean>(false);
-  const [componentCount, setComponentCount] = useState<number>(0);
+  const solderMaskRef = useRef<SolderMaskColor>("green");
+  solderMaskRef.current = solderMaskColor;
+
+  const [showDimensions, setShowDimensions] = useState(true);
+  const showDimensionsRef = useRef(true);
+  showDimensionsRef.current = showDimensions;
+
+  const [autoRotate, setAutoRotate] = useState(false);
+  const [wireframe, setWireframe] = useState(false);
+  const [explode, setExplode] = useState(0); // 0..100
+  const [showLayersPanel, setShowLayersPanel] = useState(false);
+  const [layers, setLayers] = useState<LayerVisibility>(DEFAULT_LAYERS);
+  const [componentCount, setComponentCount] = useState(0);
+  const [approxCount, setApproxCount] = useState(0);
+  const [stepLoadedCount, setStepLoadedCount] = useState(0);
+  const stepTokenRef = useRef(0);
+  const [hoveredRef, setHoveredRef] = useState<string | null>(null);
+  const [selectedSpec, setSelectedSpec] = useState<ComponentModelSpec | null>(null);
+  const [customModelNotice, setCustomModelNotice] = useState<string | null>(null);
+
   const [boardDimensions, setBoardDimensions] = useState<{
     w: number;
     h: number;
     thickness: number;
+    cornerRadius: number;
+    layers: number;
     maxDim: number;
   } | null>(null);
 
-  // ── Apply solder-mask color & PBR tuning to meshes ────────────────
+  // ── Apply solder mask color & silkscreen polarity live (stable ref, zero GLB reload!) ──
   const applyMaterialTuning = useCallback(
     (colorKey: SolderMaskColor, rootGroup?: THREE.Group) => {
       const target = rootGroup ?? modelRef.current;
@@ -643,74 +687,180 @@ export function ThreeDView() {
       const palette = SOLDER_MASK_PALETTES[colorKey];
 
       target.traverse((child) => {
-        if (child instanceof THREE.Mesh) {
-          const name = (child.name || "").toLowerCase();
-          const parentName = (child.parent?.name || "").toLowerCase();
-          const mat = child.material as THREE.MeshStandardMaterial;
-          if (!mat) return;
+        if (!(child instanceof THREE.Mesh)) return;
+        const name = (child.name || "").toLowerCase();
+        const mat = child.material as THREE.MeshStandardMaterial;
+        if (!mat) return;
 
-          // Double-sided rendering so thin copper and mask layers don't vanish
-          mat.side = THREE.DoubleSide;
+        if (
+          name.includes("silkscreen") ||
+          name.includes("fr4") ||
+          name.includes("mounting_ring") ||
+          name.includes("mounting_hole") ||
+          name.includes("dimension") ||
+          name.includes("via_drill") ||
+          name.includes("contact_shadow") ||
+          name.includes("laser_marking")
+        ) {
+          return;
+        }
 
-          // 1. Solder Mask or FR4 Substrate
-          const isPcbMask =
-            name.includes("soldermask") ||
-            name.includes("pcb") ||
-            name.includes("substrate") ||
-            parentName.includes("soldermask") ||
-            parentName.includes("pcb") ||
-            (mat.color && !mat.metalness && mat.color.g > mat.color.r * 1.3 && mat.color.g > 0.1);
-
-          if (isPcbMask) {
-            if (!child.userData["_clonedMat"]) {
-              child.material = mat.clone();
-              child.userData["_clonedMat"] = true;
-            }
-            const maskMat = child.material as THREE.MeshStandardMaterial;
-            maskMat.color.set(palette.threeColor);
-            maskMat.roughness = palette.roughness;
-            maskMat.metalness = palette.metalness;
-            maskMat.needsUpdate = true;
-            return;
+        const isPcbMask = name.includes("soldermask") || name.includes("substrate");
+        if (isPcbMask) {
+          if (!child.userData["_clonedMat"]) {
+            child.material = mat.clone();
+            child.userData["_clonedMat"] = true;
           }
-
-          // 2. Realistic Copper Traces (F.Cu & B.Cu)
-          if (name.includes("copper") || name.includes("track")) {
-            mat.metalness = 0.95;
-            mat.roughness = 0.22;
-            mat.color.setHex(0xb87333); // Real copper gleam
-            mat.needsUpdate = true;
-            return;
+          const maskMat = child.material as THREE.MeshPhysicalMaterial;
+          maskMat.color.setHex(palette.threeColor);
+          maskMat.roughness = palette.roughness;
+          maskMat.metalness = palette.metalness;
+          if ("clearcoat" in maskMat) {
+            maskMat.clearcoat = palette.clearcoat;
+            maskMat.clearcoatRoughness = palette.clearcoatRoughness;
           }
+          maskMat.needsUpdate = true;
+          return;
+        }
 
-          // 3. Realistic Metal Pins, Pads, and Vias
-          if (
-            name.includes("pad") ||
-            name.includes("pin") ||
-            name.includes("lead") ||
-            name.includes("via")
-          ) {
-            mat.metalness = 0.95;
-            mat.roughness = 0.18;
-            mat.color.setHex(0xd4d8df); // Bright tinned solder / HASL
-            mat.needsUpdate = true;
-            return;
+        if (name.includes("copper") || name.includes("track")) {
+          if (!child.userData["_clonedMat"]) {
+            child.material = mat.clone();
+            child.userData["_clonedMat"] = true;
           }
-
-          // 4. Silkscreen text and component outlines
-          if (name.includes("silkscreen") || name.includes("silk")) {
-            mat.color.setHex(0xfafafa);
-            mat.roughness = 0.9;
-            mat.metalness = 0.0;
-            mat.needsUpdate = true;
+          const traceMat = child.material as THREE.MeshPhysicalMaterial;
+          traceMat.color.setHex(palette.traceColor);
+          traceMat.metalness = 0.2;
+          traceMat.roughness = 0.28;
+          if ("clearcoat" in traceMat) {
+            traceMat.clearcoat = palette.clearcoat;
+            traceMat.clearcoatRoughness = palette.clearcoatRoughness;
           }
+          traceMat.needsUpdate = true;
         }
       });
+
+      // Regenerate silkscreen texture when switching to/from white mask so ink stays crisp
+      const dims = boardDimsRef.current;
+      if (silkPlaneRef.current && dims) {
+        const oldMat = silkPlaneRef.current.material as THREE.MeshBasicMaterial;
+        const oldMap = oldMat.map;
+        oldMat.map = buildSilkscreenTexture(
+          dims.w,
+          dims.h,
+          dims.cornerRadius,
+          d.parts,
+          dims.layers,
+          palette.silkColor,
+          dims.thickness,
+        );
+        oldMat.needsUpdate = true;
+        oldMap?.dispose();
+      }
     },
-    [],
+    [d.parts],
   );
 
-  // ── Initialise Three.js Renderer & Scene Once ─────────────────────
+  // ── Apply exploded view offsets smoothly ───────────────────────────
+  const applyExplode = useCallback((pct: number) => {
+    const f = pct / 100;
+    const lg = layerGroupsRef.current;
+    if (lg) {
+      const shift = (objs: THREE.Object3D[], dy: number) => {
+        for (const o of objs) {
+          const base = (o.userData["baseY"] as number | undefined) ?? o.position.y;
+          o.position.y = base + dy;
+        }
+      };
+      shift(lg.soldermaskTop, f * 0.0045);
+      shift(lg.copperTop, f * 0.0075);
+      shift(lg.padsTop, f * 0.0095);
+      shift(lg.silkscreen, f * 0.0115);
+      shift(lg.soldermaskBot, -f * 0.0045);
+      shift(lg.copperBot, -f * 0.0075);
+      shift(lg.padsBot, -f * 0.0095);
+    }
+
+    componentMapRef.current.forEach((grp) => {
+      const base = (grp.userData["baseY"] as number | undefined) ?? grp.position.y;
+      const isBot = grp.userData["layer"] === "B.Cu";
+      grp.position.y = base + (isBot ? -f * 0.0165 : f * 0.0165);
+    });
+  }, []);
+
+  // ── Apply layer visibility toggles ─────────────────────────────────
+  const applyLayerVisibility = useCallback((vis: LayerVisibility) => {
+    const lg = layerGroupsRef.current;
+    if (lg) {
+      for (const o of lg.fr4Core) o.visible = vis.fr4Core;
+      for (const o of lg.soldermaskTop) o.visible = vis.soldermask;
+      for (const o of lg.soldermaskBot) o.visible = vis.soldermask;
+      for (const o of lg.copperTop) o.visible = vis.copper;
+      for (const o of lg.copperBot) o.visible = vis.copper;
+      for (const o of lg.padsTop) o.visible = vis.padsVias;
+      for (const o of lg.padsBot) o.visible = vis.padsVias;
+      for (const o of lg.vias) o.visible = vis.padsVias;
+      for (const o of lg.silkscreen) o.visible = vis.silkscreen;
+    }
+    componentMapRef.current.forEach((grp) => {
+      grp.visible = grp.userData["layer"] === "B.Cu" ? vis.bottomComponents : vis.topComponents;
+    });
+    if (benchShadowRef.current) {
+      benchShadowRef.current.visible = vis.labShadow;
+    }
+  }, []);
+
+  // ── Zero-lag component highlight halo (no per-hover material cloning!) ──
+  useEffect(() => {
+    const scene = sceneRef.current;
+    if (!scene) return;
+
+    if (selectHaloRef.current) {
+      scene.remove(selectHaloRef.current);
+      selectHaloRef.current.dispose();
+      selectHaloRef.current = null;
+    }
+    if (hoverHaloRef.current) {
+      scene.remove(hoverHaloRef.current);
+      hoverHaloRef.current.dispose();
+      hoverHaloRef.current = null;
+    }
+
+    const selGrp = d.selected ? componentMapRef.current.get(d.selected) : undefined;
+    if (selGrp) {
+      const halo = new THREE.BoxHelper(selGrp, 0x14b8a6);
+      halo.renderOrder = 990;
+      scene.add(halo);
+      selectHaloRef.current = halo;
+    }
+
+    const hovGrp =
+      hoveredRef && hoveredRef !== d.selected
+        ? componentMapRef.current.get(hoveredRef)
+        : undefined;
+    if (hovGrp) {
+      const halo = new THREE.BoxHelper(hovGrp, 0x38bdf8);
+      halo.renderOrder = 989;
+      scene.add(halo);
+      hoverHaloRef.current = halo;
+    }
+
+    if (d.selected) {
+      setSelectedSpec(specsMapRef.current.get(d.selected) ?? null);
+    } else {
+      setSelectedSpec(null);
+    }
+  }, [d.selected, hoveredRef, explode]);
+
+  useEffect(() => {
+    applyExplode(explode);
+  }, [explode, applyExplode]);
+
+  useEffect(() => {
+    applyLayerVisibility(layers);
+  }, [layers, applyLayerVisibility]);
+
+  // ── Initialise Three.js Studio Scene + HDRI RoomEnvironment ────────
   useEffect(() => {
     const canvas = canvasRef.current;
     const wrap = wrapRef.current;
@@ -727,23 +877,157 @@ export function ThreeDView() {
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.15;
+    renderer.toneMappingExposure = 1.08;
     rendererRef.current = renderer;
 
-    const { scene, camera } = buildScene();
+    const mats = createPcbMaterialLibrary();
+    matsRef.current = mats;
+
+    const scene = new THREE.Scene();
+
+    // Procedural Studio HDRI Environment (true reflections on gold, copper, solder, shield cans)
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    const roomEnv = new RoomEnvironment();
+    const envTarget = pmrem.fromScene(roomEnv, 0.04);
+    scene.environment = envTarget.texture;
+    scene.environmentIntensity = 0.72;
+    roomEnv.dispose();
+    pmrem.dispose();
+
+    const syncSceneBg = () => {
+      const isDark = document.documentElement.classList.contains("dark");
+      scene.background = new THREE.Color(isDark ? 0x0d131f : 0xcad5e2);
+    };
+    syncSceneBg();
+    const themeObserver = new MutationObserver(syncSceneBg);
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["class"],
+    });
+
+    const camera = new THREE.PerspectiveCamera(38, 1, 0.5, 3000);
+    camera.position.set(60, 70, 80);
+
+    // Three-point + bottom lab lighting rig
+    scene.add(new THREE.HemisphereLight(0xffffff, 0xcbd5e1, 0.72));
+
+    const keyLight = new THREE.DirectionalLight(0xfffaf0, 1.85);
+    keyLight.position.set(70, 130, 85);
+    keyLight.castShadow = true;
+    keyLight.shadow.mapSize.set(2048, 2048);
+    keyLight.shadow.camera.near = 5;
+    keyLight.shadow.camera.far = 600;
+    const sc = 85;
+    keyLight.shadow.camera.left = -sc;
+    keyLight.shadow.camera.right = sc;
+    keyLight.shadow.camera.top = sc;
+    keyLight.shadow.camera.bottom = -sc;
+    keyLight.shadow.bias = -0.0003;
+    keyLight.shadow.radius = 2.5;
+    scene.add(keyLight);
+
+    const fillLight = new THREE.DirectionalLight(0xdbeafe, 0.85);
+    fillLight.position.set(-85, 65, -70);
+    scene.add(fillLight);
+
+    const rimLight = new THREE.DirectionalLight(0x5eead4, 0.35);
+    rimLight.position.set(0, 85, -110);
+    scene.add(rimLight);
+
+    const bottomLight = new THREE.DirectionalLight(0xffffff, 0.78);
+    bottomLight.position.set(0, -90, 20);
+    scene.add(bottomLight);
+
+    // Soft studio bench contact shadow plane beneath the PCB
+    const benchGeo = new THREE.PlaneGeometry(160, 160);
+    const benchMat = new THREE.MeshBasicMaterial({
+      map: mats.contactShadowTex,
+      transparent: true,
+      opacity: 0.38,
+      depthWrite: false,
+    });
+    const benchShadow = new THREE.Mesh(benchGeo, benchMat);
+    benchShadow.name = "lab_bench_contact_shadow";
+    benchShadow.rotation.x = -Math.PI / 2;
+    benchShadow.position.y = -4.2;
+    scene.add(benchShadow);
+    benchShadowRef.current = benchShadow;
+
     sceneRef.current = scene;
     cameraRef.current = camera;
 
-    // Smooth OrbitControls (Req 9)
     const controls = new OrbitControls(camera, canvas);
     controls.enableDamping = true;
     controls.dampingFactor = 0.06;
     controls.minDistance = 5;
     controls.maxDistance = 1000;
-    controls.target.set(0, 0, 0);
+    controls.addEventListener("start", () => {
+      camAnimRef.current.active = false;
+      isOrbitingRef.current = true;
+    });
+    controls.addEventListener("end", () => {
+      isOrbitingRef.current = false;
+    });
     controlsRef.current = controls;
 
-    // ResizeObserver
+    // Raycasting pointer interactions (throttled & paused during orbit for silky 60fps!)
+    const raycaster = new THREE.Raycaster();
+    const pointer = new THREE.Vector2();
+    let downPos = { x: 0, y: 0 };
+    let hoverQueued = false;
+    let lastMoveEvt: PointerEvent | null = null;
+
+    const pickComponentRef = (e: PointerEvent): string | null => {
+      const rect = canvas.getBoundingClientRect();
+      pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+      const groups = Array.from(componentMapRef.current.values()).filter((g) => g.visible);
+      if (groups.length === 0) return null;
+      const hits = raycaster.intersectObjects(groups, true);
+      for (const h of hits) {
+        let cur: THREE.Object3D | null = h.object;
+        while (cur) {
+          if (typeof cur.userData["pcbRef"] === "string") {
+            return cur.userData["pcbRef"];
+          }
+          cur = cur.parent;
+        }
+      }
+      return null;
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      if (isOrbitingRef.current) return;
+      lastMoveEvt = e;
+      if (hoverQueued) return;
+      hoverQueued = true;
+      window.requestAnimationFrame(() => {
+        hoverQueued = false;
+        if (!lastMoveEvt || isOrbitingRef.current) return;
+        const ref = pickComponentRef(lastMoveEvt);
+        if (ref !== hoveredRefLatest.current) {
+          hoveredRefLatest.current = ref;
+          setHoveredRef(ref);
+          canvas.style.cursor = ref ? "pointer" : "grab";
+        }
+      });
+    };
+
+    const onPointerDown = (e: PointerEvent) => {
+      downPos = { x: e.clientX, y: e.clientY };
+    };
+
+    const onPointerUp = (e: PointerEvent) => {
+      if (Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y) > 5) return;
+      const ref = pickComponentRef(e);
+      selectPart(ref);
+    };
+
+    canvas.addEventListener("pointermove", onPointerMove);
+    canvas.addEventListener("pointerdown", onPointerDown);
+    canvas.addEventListener("pointerup", onPointerUp);
+
     const ro = new ResizeObserver(() => {
       const { clientWidth: w, clientHeight: h } = wrap;
       if (w === 0 || h === 0) return;
@@ -753,16 +1037,22 @@ export function ThreeDView() {
     });
     ro.observe(wrap);
 
-    const { clientWidth: w, clientHeight: h } = wrap;
-    renderer.setSize(w, h, false);
-    camera.aspect = w / h;
+    renderer.setSize(wrap.clientWidth, wrap.clientHeight, false);
+    camera.aspect = Math.max(1, wrap.clientWidth) / Math.max(1, wrap.clientHeight);
     camera.updateProjectionMatrix();
 
-    // Render loop
     let running = true;
     const loop = () => {
       if (!running) return;
       animFrameRef.current = requestAnimationFrame(loop);
+      if (camAnimRef.current.active) {
+        camera.position.lerp(camAnimRef.current.targetPos, 0.14);
+        camera.up.lerp(camAnimRef.current.targetUp, 0.14).normalize();
+        controls.target.lerp(camAnimRef.current.targetLook, 0.14);
+        if (camera.position.distanceTo(camAnimRef.current.targetPos) < 0.08) {
+          camAnimRef.current.active = false;
+        }
+      }
       controls.update();
       renderer.render(scene, camera);
     };
@@ -771,85 +1061,87 @@ export function ThreeDView() {
     return () => {
       running = false;
       cancelAnimationFrame(animFrameRef.current);
+      canvas.removeEventListener("pointermove", onPointerMove);
+      canvas.removeEventListener("pointerdown", onPointerDown);
+      canvas.removeEventListener("pointerup", onPointerUp);
+      themeObserver.disconnect();
       ro.disconnect();
       controls.dispose();
+      envTarget.dispose();
+      mats.dispose();
       renderer.dispose();
       rendererRef.current = null;
+      matsRef.current = null;
     };
   }, []);
 
-  // ── Load Real KiCad GLB via GLTFLoader with Fallback Models ────────
+  // ── Load KiCad GLB + Assemble Accurate Component Mapping ───────────
   const loadGlbModel = useCallback(
     (url: string) => {
-      if (!sceneRef.current) return;
+      if (!sceneRef.current || !matsRef.current) return;
+      const mats = matsRef.current;
 
       setLoadState("loading");
-      setLoadMessage("Loading KiCad 3D Geometry");
+      setLoadMessage("Loading 3D PCB Assembly");
       setLoadError(null);
+      setCustomModelNotice(null);
 
-      // Remove existing model
       if (modelRef.current) {
         sceneRef.current.remove(modelRef.current);
         modelRef.current = null;
       }
+      if (dimOverlayRef.current) {
+        sceneRef.current.remove(dimOverlayRef.current);
+        dimOverlayRef.current = null;
+      }
+      componentMapRef.current.clear();
+      specsMapRef.current.clear();
+      layerGroupsRef.current = null;
+      silkPlaneRef.current = null;
 
       const loader = new GLTFLoader();
       loader.load(
         url,
         (gltf) => {
-          if (!sceneRef.current) return;
-
-          // Clean up any stale model
-          if (modelRef.current) {
-            sceneRef.current.remove(modelRef.current);
-          }
-
+          if (!sceneRef.current || !matsRef.current) return;
           const model = gltf.scene;
-
-          // KiCad exports in meters (1 unit = 1m). Scale by 1000 to convert to millimeters.
           model.scale.set(1000, 1000, 1000);
           model.updateMatrixWorld(true);
 
-          // Collect component references already present in the GLB scene (only if they have real mesh geometry)
-          const glbComponents = new Set<string>();
+          const glbRefs = new Set<string>();
           let hasGlbBoard = false;
           model.traverse((child) => {
             if (child instanceof THREE.Mesh) {
               const nm = (child.name || "").toLowerCase();
-              if (
-                nm.includes("pcb") ||
-                nm.includes("board") ||
-                nm.includes("substrate") ||
-                nm.includes("soldermask")
-              ) {
+              if (nm.includes("pcb") || nm.includes("board") || nm.includes("substrate") || nm.includes("soldermask")) {
                 hasGlbBoard = true;
               }
             }
-            const hasMesh =
-              child instanceof THREE.Mesh ||
-              child.children.some((c) => c instanceof THREE.Mesh);
+            const hasMesh = child instanceof THREE.Mesh || child.children.some((c) => c instanceof THREE.Mesh);
             if (child.name && hasMesh) {
               const clean = child.name.trim().toUpperCase();
-              if (
-                !clean.startsWith("=>") &&
-                !clean.includes("BOARD_") &&
-                !clean.includes("SCENE") &&
-                !clean.includes("ROOT")
-              ) {
-                glbComponents.add(clean);
+              if (!clean.startsWith("=>") && !clean.includes("BOARD_") && !clean.includes("SCENE") && !clean.includes("ROOT")) {
+                glbRefs.add(clean);
               }
             }
           });
 
-          // If the GLB came from the synthetic fallback (no board substrate mesh),
-          // build a complete procedural 3D PCB board (FR4, solder mask, copper traces, pads, vias, holes).
+          let procMeta: { cornerRadiusMm: number; thicknessMm: number } | null = null;
           if (!hasGlbBoard) {
-            const procBoard = buildProceduralPcbSubstrate(d.layout, d.board);
-            model.add(procBoard);
+            const built = buildProceduralPcbSubstrate(d.layout, d.board, d.parts, mats, solderMaskRef.current);
+            model.add(built.group);
+            layerGroupsRef.current = built.layerGroups;
+            silkPlaneRef.current = built.silkPlane;
+            procMeta = {
+              cornerRadiusMm: built.cornerRadiusMm,
+              thicknessMm: built.thicknessMm,
+            };
           }
 
-          // Check against 2D layout placements to add dimensionally accurate fallback 3D models (Req 9)
-          const placements =
+          const partsByRef = new Map<string, Part>();
+          for (const p of d.parts) partsByRef.set(p.ref.toUpperCase(), p);
+
+          const placements: PlacedComponent[] =
             d.layout?.placement && d.layout.placement.length > 0
               ? d.layout.placement
               : d.parts.map((p) => ({
@@ -861,112 +1153,221 @@ export function ThreeDView() {
                   w_mm: p.pw / 9,
                   h_mm: p.ph / 9,
                   layer: p.side === "bottom" ? "B.Cu" : "F.Cu",
-                  rotation: 0,
+                  rotation: p.rotation ?? 0,
                 }));
 
-          // Add dimensionally accurate 3D fallback for any missing component
+          let approx = 0;
+          const boardThkM = hasGlbBoard ? 0.0016 : 0.001;
+
           for (const comp of placements) {
-            const refUpper = comp.ref.toUpperCase();
-            if (!glbComponents.has(refUpper)) {
-              const fallback = createFallbackComponent(comp);
-              // In KiCad GLB: coordinates are in meters before scale(1000)
+            const refUp = comp.ref.toUpperCase();
+            const part = partsByRef.get(refUp);
+            const fromGlb = glbRefs.has(refUp);
+            const spec = resolveComponentSpec(comp, part, fromGlb ? "glb_scene" : "parametric_ipc");
+            specsMapRef.current.set(comp.ref, spec);
+
+            if (!fromGlb) {
+              approx++;
+              const built = buildRealisticComponent(spec, mats);
               const cx = hasGlbBoard ? comp.x_mm : comp.x_mm + (comp.w_mm || 0) / 2;
               const cy = hasGlbBoard ? comp.y_mm : comp.y_mm + (comp.h_mm || 0) / 2;
-              fallback.position.set(cx / 1000, 0.00161, cy / 1000);
-              fallback.rotation.y = (-comp.rotation * Math.PI) / 180;
-              model.add(fallback);
-              glbComponents.add(refUpper);
+              const isBottom = comp.layer === "B.Cu";
+              const seatY = isBottom ? -0.00008 : boardThkM + 0.00008;
+
+              built.position.set(cx / 1000, seatY, cy / 1000);
+              built.rotation.y = (-comp.rotation * Math.PI) / 180;
+              if (isBottom) {
+                built.rotation.z = Math.PI;
+              }
+              built.userData["baseY"] = seatY;
+              built.userData["layer"] = comp.layer;
+              built.userData["pcbRef"] = comp.ref;
+              model.add(built);
+              componentMapRef.current.set(comp.ref, built);
+              glbRefs.add(refUp);
             }
           }
 
           model.updateMatrixWorld(true);
 
-          // Find board substrate bounds to accurately center and size the PCB
           const boardBox = new THREE.Box3();
           let foundBoard = false;
-
           model.traverse((child) => {
             if (child instanceof THREE.Mesh) {
               child.castShadow = true;
               child.receiveShadow = true;
-              const name = (child.name || "").toLowerCase();
-              if (
-                name.includes("pcb") ||
-                name.includes("board") ||
-                name.includes("substrate") ||
-                name.includes("soldermask")
-              ) {
+              const nm = (child.name || "").toLowerCase();
+              if (nm.includes("pcb") || nm.includes("board") || nm.includes("substrate") || nm.includes("soldermask")) {
                 boardBox.expandByObject(child);
                 foundBoard = true;
               }
             }
           });
-
-          if (!foundBoard || boardBox.isEmpty()) {
-            boardBox.setFromObject(model);
-          }
+          if (!foundBoard || boardBox.isEmpty()) boardBox.setFromObject(model);
 
           const boardCenter = new THREE.Vector3();
           boardBox.getCenter(boardCenter);
           const boardSize = new THREE.Vector3();
           boardBox.getSize(boardSize);
-
-          // Center the physical board at (0, 0, 0)
           model.position.set(-boardCenter.x, -boardCenter.y, -boardCenter.z);
 
-          const maxDim = Math.max(boardSize.x, boardSize.z, 20);
-          setBoardDimensions({
-            w: boardSize.x,
-            h: boardSize.z,
-            thickness: boardSize.y > 0.1 ? boardSize.y : 1.6,
+          const trueW = d.layout?.board_w_mm || boardSize.x || d.board.w || 60;
+          const trueH = d.layout?.board_h_mm || boardSize.z || d.board.h || 45;
+          const trueThk = procMeta?.thicknessMm ?? (boardSize.y > 0.4 && boardSize.y < 3.5 ? boardSize.y : 1.0);
+          const maxDim = Math.max(trueW, trueH, 20);
+
+          if (benchShadowRef.current) {
+            benchShadowRef.current.scale.set(trueW / 90, trueH / 90, 1);
+            benchShadowRef.current.position.y = -Math.max(4.5, maxDim * 0.12);
+          }
+
+          const nextDims = {
+            w: trueW,
+            h: trueH,
+            thickness: trueThk,
+            cornerRadius: procMeta?.cornerRadiusMm ?? 2.0,
+            layers: d.layout?.layers ?? d.meta.layers ?? 2,
             maxDim,
-          });
-          setComponentCount(glbComponents.size);
+          };
+          boardDimsRef.current = nextDims;
+          setBoardDimensions(nextDims);
+          setComponentCount(placements.length);
+          setApproxCount(approx);
+          setStepLoadedCount(0);
 
-          // Apply initial solder mask color & metallic finish
-          applyMaterialTuning(solderMaskColor, model);
-
+          applyMaterialTuning(solderMaskRef.current, model);
           sceneRef.current.add(model);
           modelRef.current = model;
 
-          // Automatically fit camera to board using trigonometry (Req 7)
+          // Progressive background swap: load official KiCad .step CAD models from backend!
+          const myStepToken = ++stepTokenRef.current;
+          if (API_BASE) {
+            let loadedSteps = 0;
+            const pendingSwaps = placements.filter((c) => componentMapRef.current.has(c.ref));
+            void (async () => {
+              for (const comp of pendingSwaps) {
+                if (stepTokenRef.current !== myStepToken || modelRef.current !== model) break;
+                try {
+                  const q = new URLSearchParams({
+                    footprint: comp.footprint || "",
+                    ref: comp.ref || "",
+                    name: comp.name || "",
+                  });
+                  const r = await fetch(`${API_BASE}/models3d/resolve?${q.toString()}`);
+                  if (!r.ok) continue;
+                  const meta = (await r.json()) as {
+                    found: boolean;
+                    url?: string;
+                    library?: string;
+                    model?: string;
+                  };
+                  if (!meta.found || !meta.url) continue;
+                  const stepGroup = await loadStepModel(`${API_BASE}${meta.url}`, comp.ref);
+                  if (!stepGroup || stepTokenRef.current !== myStepToken || modelRef.current !== model) {
+                    continue;
+                  }
+                  const oldGrp = componentMapRef.current.get(comp.ref);
+                  if (!oldGrp) continue;
+
+                  // Preserve exact 2D->3D placement, layer, rotation & exploded baseY
+                  // Fit every STEP model sleekly inside its exact courtyard with generous PCB margin
+                  // so real copper traces, pads, and silkscreen stay clearly visible around every part.
+                  const sBox = new THREE.Box3().setFromObject(stepGroup);
+                  if (!sBox.isEmpty()) {
+                    const sSize = new THREE.Vector3();
+                    sBox.getSize(sSize);
+                    const targetWM = Math.max(0.0014, (comp.w_mm || 2.2) / 1000);
+                    const targetLM = Math.max(0.0012, (comp.h_mm || 1.6) / 1000);
+                    const maxFootprintScale = Math.min(
+                      1.0,
+                      (targetWM * 0.86) / Math.max(sSize.x, 1e-6),
+                      (targetLM * 0.86) / Math.max(sSize.z, 1e-6),
+                    );
+                    const maxAllowedHeightM = (maxDim < 40 ? 3.2 : maxDim < 65 ? 4.8 : 6.5) / 1000;
+                    const maxHeightScale = Math.min(1.0, maxAllowedHeightM / Math.max(sSize.y, 1e-6));
+                    const fitScale = Math.min(maxFootprintScale, maxHeightScale);
+                    if (fitScale < 0.999) {
+                      stepGroup.scale.setScalar(fitScale);
+                      stepGroup.updateMatrixWorld(true);
+                      const reBox = new THREE.Box3().setFromObject(stepGroup);
+                      if (!reBox.isEmpty() && Math.abs(reBox.min.y) > 1e-6) {
+                        stepGroup.children.forEach((ch) => {
+                          ch.position.y -= reBox.min.y / fitScale;
+                        });
+                      }
+                    }
+                  }
+
+                  stepGroup.name = comp.ref;
+                  stepGroup.userData["pcbRef"] = comp.ref;
+                  stepGroup.userData["layer"] = oldGrp.userData["layer"];
+                  stepGroup.userData["baseY"] = oldGrp.userData["baseY"];
+                  stepGroup.position.copy(oldGrp.position);
+                  stepGroup.rotation.copy(oldGrp.rotation);
+                  stepGroup.visible = oldGrp.visible;
+
+                  model.remove(oldGrp);
+                  model.add(stepGroup);
+                  componentMapRef.current.set(comp.ref, stepGroup);
+
+                  const prevSpec = specsMapRef.current.get(comp.ref);
+                  if (prevSpec) {
+                    const updatedSpec: ComponentModelSpec = {
+                      ...prevSpec,
+                      modelSource: "kicad_step",
+                      isApproximation: false,
+                      sourceNote: `Official KiCad STEP: ${meta.library}/${meta.model}.step`,
+                    };
+                    specsMapRef.current.set(comp.ref, updatedSpec);
+                    setSelectedSpec((curr) => (curr?.ref === comp.ref ? updatedSpec : curr));
+                  }
+                  loadedSteps++;
+                  setStepLoadedCount(loadedSteps);
+                  setApproxCount((prev) => Math.max(0, prev - 1));
+                } catch {
+                  // Keep crisp parametric fallback for this component if STEP fails
+                }
+              }
+            })();
+          }
+
+          const isDark = document.documentElement.classList.contains("dark");
+          const dimOverlay = buildDimensionOverlay(trueW, trueH, trueThk, isDark);
+          dimOverlay.visible = showDimensionsRef.current;
+          sceneRef.current.add(dimOverlay);
+          dimOverlayRef.current = dimOverlay;
+
           const cam = cameraRef.current;
           const ctrl = controlsRef.current;
           if (cam && ctrl) {
             const fovRad = (cam.fov * Math.PI) / 180;
-            const dist = (maxDim / (2 * Math.tan(fovRad / 2))) * 1.35;
-
+            const dist = (maxDim / (2 * Math.tan(fovRad / 2))) * 1.56;
             cam.up.set(0, 1, 0);
-            cam.position.set(dist * 0.72, dist * 0.82, dist * 0.72);
+            cam.position.set(dist * 0.7, dist * 0.9, dist * 0.72);
             cam.lookAt(0, 0, 0);
-
             ctrl.target.set(0, 0, 0);
             ctrl.minDistance = maxDim * 0.15;
             ctrl.maxDistance = maxDim * 8.0;
             ctrl.update();
           }
 
+          setExplode(0);
           setLoadState("ready");
         },
         (progress) => {
           if (progress.total > 0) {
-            const pct = Math.round((progress.loaded / progress.total) * 100);
-            setLoadMessage(`Loading 3D PCB · ${pct}%`);
+            setLoadMessage(`Loading 3D PCB · ${Math.round((progress.loaded / progress.total) * 100)}%`);
           }
         },
-        (err) => {
-          console.error("[ThreeDView] Failed to load authentic KiCad GLB:", err);
+        () => {
           setLoadState("error");
-          setLoadError(
-            "Could not load 3D PCB model. The GLB file may still be generating or unreachable.",
-          );
+          setLoadError("Could not load 3D PCB model. The GLB file may still be generating or unreachable.");
         },
       );
     },
-    [applyMaterialTuning, d.board, d.layout, d.parts, solderMaskColor],
+    [applyMaterialTuning, d.board, d.layout, d.meta.layers, d.parts],
   );
 
-  // ── Watch glbUrl in design store ──────────────────────────────────
   useEffect(() => {
     if (d.glbUrl) {
       loadGlbModel(d.glbUrl);
@@ -976,7 +1377,7 @@ export function ThreeDView() {
         modelRef.current = null;
       }
       setLoadState("loading");
-      setLoadMessage("Generating KiCad 3D PCB");
+      setLoadMessage("Generating 3D PCB Assembly");
     } else {
       if (modelRef.current && sceneRef.current) {
         sceneRef.current.remove(modelRef.current);
@@ -986,52 +1387,129 @@ export function ThreeDView() {
     }
   }, [d.glbUrl, d.gen.active, loadGlbModel]);
 
-  // ── Handle Solder-mask Color Changes (Req 8) ──────────────────────
+  // ── Import custom local GLB/GLTF/STEP model for the selected component ─
+  const handleCustomModelFile = (file: File) => {
+    if (!selectedSpec) return;
+    const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
+    const oldGroup = componentMapRef.current.get(selectedSpec.ref);
+    if (!oldGroup || !modelRef.current) return;
+
+    if (ext === "step" || ext === "stp") {
+      setCustomModelNotice(`Parsing ${file.name} via OpenCASCADE WASM…`);
+      void loadStepFile(file).then((stepGroup) => {
+        if (!stepGroup || !modelRef.current) {
+          setCustomModelNotice("Failed to parse STEP/STP file.");
+          return;
+        }
+        stepGroup.name = selectedSpec.ref;
+        stepGroup.userData["pcbRef"] = selectedSpec.ref;
+        stepGroup.userData["layer"] = oldGroup.userData["layer"];
+        stepGroup.userData["baseY"] = oldGroup.userData["baseY"];
+        stepGroup.position.copy(oldGroup.position);
+        stepGroup.rotation.copy(oldGroup.rotation);
+        modelRef.current.remove(oldGroup);
+        modelRef.current.add(stepGroup);
+        componentMapRef.current.set(selectedSpec.ref, stepGroup);
+
+        const updated: ComponentModelSpec = {
+          ...selectedSpec,
+          modelSource: "kicad_step",
+          isApproximation: false,
+          sourceNote: `Custom STEP model loaded (${file.name}).`,
+        };
+        specsMapRef.current.set(selectedSpec.ref, updated);
+        setSelectedSpec(updated);
+        setCustomModelNotice(`Loaded real STEP ${file.name} onto ${selectedSpec.ref}.`);
+      });
+      return;
+    }
+    if (ext !== "glb" && ext !== "gltf") {
+      setCustomModelNotice("Please choose a .glb, .gltf, or .step/.stp file.");
+      return;
+    }
+
+    const blobUrl = URL.createObjectURL(file);
+    new GLTFLoader().load(
+      blobUrl,
+      (gltf) => {
+        URL.revokeObjectURL(blobUrl);
+        const imported = gltf.scene;
+        const box = new THREE.Box3().setFromObject(imported);
+        const size = new THREE.Vector3();
+        box.getSize(size);
+        const maxAxis = Math.max(size.x, size.z, 1e-6);
+        const targetSpan = Math.max(selectedSpec.dimensionsMm.w, selectedSpec.dimensionsMm.l) / 1000;
+        const scale = targetSpan / maxAxis;
+        imported.scale.setScalar(scale);
+        imported.updateMatrixWorld(true);
+        const fittedBox = new THREE.Box3().setFromObject(imported);
+        const center = new THREE.Vector3();
+        fittedBox.getCenter(center);
+        imported.position.set(-center.x, -fittedBox.min.y, -center.z);
+
+        const wrapGroup = new THREE.Group();
+        wrapGroup.name = selectedSpec.ref;
+        wrapGroup.userData["pcbRef"] = selectedSpec.ref;
+        wrapGroup.userData["layer"] = selectedSpec.layer;
+        wrapGroup.userData["baseY"] = oldGroup.userData["baseY"];
+        wrapGroup.position.copy(oldGroup.position);
+        wrapGroup.rotation.copy(oldGroup.rotation);
+        wrapGroup.add(imported);
+
+        modelRef.current?.remove(oldGroup);
+        modelRef.current?.add(wrapGroup);
+        componentMapRef.current.set(selectedSpec.ref, wrapGroup);
+
+        const updated: ComponentModelSpec = {
+          ...selectedSpec,
+          modelSource: "custom_glb",
+          isApproximation: false,
+          sourceNote: `Custom 3D model loaded (${file.name}), scaled to footprint envelope.`,
+        };
+        specsMapRef.current.set(selectedSpec.ref, updated);
+        setSelectedSpec(updated);
+        setCustomModelNotice(`Loaded ${file.name} onto ${selectedSpec.ref}.`);
+      },
+      undefined,
+      () => {
+        URL.revokeObjectURL(blobUrl);
+        setCustomModelNotice("Failed to parse GLB/GLTF file.");
+      },
+    );
+  };
+
+  // ── Controls Handlers ──────────────────────────────────────────────
   const handleColorChange = (colorKey: SolderMaskColor) => {
     setSolderMaskColor(colorKey);
     applyMaterialTuning(colorKey);
   };
 
-  // ── Camera Preset Controls (Req 8, 9) ─────────────────────────────
-  const setCameraPreset = (preset: "iso" | "top" | "bottom" | "side") => {
+  const setCameraPreset = (preset: CameraPreset) => {
     const cam = cameraRef.current;
     const ctrl = controlsRef.current;
     if (!cam || !ctrl) return;
     const maxDim = boardDimensions?.maxDim || 60;
     const fovRad = (cam.fov * Math.PI) / 180;
-    const dist = (maxDim / (2 * Math.tan(fovRad / 2))) * 1.35;
+    const dist = (maxDim / (2 * Math.tan(fovRad / 2))) * 1.18;
 
-    ctrl.target.set(0, 0, 0);
-
+    camAnimRef.current.targetLook.set(0, 0, 0);
     if (preset === "iso") {
-      cam.up.set(0, 1, 0);
-      cam.position.set(dist * 0.72, dist * 0.82, dist * 0.72);
+      camAnimRef.current.targetUp.set(0, 1, 0);
+      camAnimRef.current.targetPos.set(dist * 0.72, dist * 0.82, dist * 0.72);
     } else if (preset === "top") {
-      // Top view: looking directly down at F.Cu (up set to -Z prevents gimbal lock)
-      cam.up.set(0, 0, -1);
-      cam.position.set(0, dist * 1.35, 0.001);
+      camAnimRef.current.targetUp.set(0, 0, -1);
+      camAnimRef.current.targetPos.set(0, dist * 1.35, 0.001);
     } else if (preset === "bottom") {
-      // Bottom view: looking directly up at B.Cu
-      cam.up.set(0, 0, 1);
-      cam.position.set(0, -dist * 1.35, 0.001);
+      camAnimRef.current.targetUp.set(0, 0, 1);
+      camAnimRef.current.targetPos.set(0, -dist * 1.35, 0.001);
+    } else if (preset === "front") {
+      camAnimRef.current.targetUp.set(0, 1, 0);
+      camAnimRef.current.targetPos.set(0, dist * 0.14, dist * 1.35);
     } else if (preset === "side") {
-      // Edge profile view to inspect component heights and board thickness
-      cam.up.set(0, 1, 0);
-      cam.position.set(dist * 1.35, 0, 0);
+      camAnimRef.current.targetUp.set(0, 1, 0);
+      camAnimRef.current.targetPos.set(dist * 1.35, dist * 0.14, 0);
     }
-
-    cam.lookAt(0, 0, 0);
-    ctrl.update();
-  };
-
-  const resetCamera = () => setCameraPreset("iso");
-
-  const zoomBy = (factor: number) => {
-    const cam = cameraRef.current;
-    const ctrl = controlsRef.current;
-    if (!cam || !ctrl) return;
-    cam.position.multiplyScalar(factor);
-    ctrl.update();
+    camAnimRef.current.active = true;
   };
 
   const toggleAutoRotate = () => {
@@ -1039,20 +1517,30 @@ export function ThreeDView() {
     setAutoRotate(next);
     if (controlsRef.current) {
       controlsRef.current.autoRotate = next;
-      controlsRef.current.autoRotateSpeed = 2.5;
+      controlsRef.current.autoRotateSpeed = 2.2;
     }
+  };
+
+  const toggleDimensions = () => {
+    const next = !showDimensions;
+    setShowDimensions(next);
+    if (dimOverlayRef.current) dimOverlayRef.current.visible = next;
   };
 
   const toggleWireframe = () => {
     const next = !wireframe;
     setWireframe(next);
-    if (modelRef.current) {
-      modelRef.current.traverse((child) => {
-        if (child instanceof THREE.Mesh && child.material) {
-          (child.material as THREE.MeshStandardMaterial).wireframe = next;
-        }
-      });
-    }
+    modelRef.current?.traverse((child) => {
+      if (child instanceof THREE.Mesh && child.material) {
+        (child.material as THREE.MeshStandardMaterial).wireframe = next;
+      }
+    });
+  };
+
+  const zoomBy = (factor: number) => {
+    if (!cameraRef.current || !controlsRef.current) return;
+    cameraRef.current.position.multiplyScalar(factor);
+    controlsRef.current.update();
   };
 
   return (
@@ -1062,18 +1550,28 @@ export function ThreeDView() {
         ref={canvasRef}
         className={cn(
           "absolute inset-0 h-full w-full",
-          loadState !== "ready" && "opacity-0 pointer-events-none",
+          loadState !== "ready" && "pointer-events-none opacity-0",
         )}
         style={{ touchAction: "none" }}
       />
 
-      {/* Subtle vignette backdrop */}
-      <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_center,_var(--tw-gradient-stops))] from-slate-200/30 via-transparent to-transparent" />
+      {/* Hidden custom 3D model picker */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".glb,.gltf,.step,.stp"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) handleCustomModelFile(f);
+          e.target.value = "";
+        }}
+      />
 
       {/* ── Status Overlays ────────────────────────────────────────── */}
       {loadState === "loading" && <LoadingOverlay message={loadMessage} />}
       {loadState === "idle" && (
-        <UnavailableOverlay message="Generate or open a project to export the authentic KiCad 3D PCB layout." />
+        <UnavailableOverlay message="Generate or open a project to visualize the full 3D PCB assembly." />
       )}
       {loadState === "error" && (
         <ErrorOverlay
@@ -1084,75 +1582,238 @@ export function ThreeDView() {
         />
       )}
 
-      {/* ── Top-Left HUD: Physical PCB Dimensions & Verification ───── */}
+      {/* ── Top HUD: Compact Single-Row Info Pills + Solder-Mask Picker ── */}
       {loadState === "ready" && (
-        <div className="pointer-events-none absolute top-3 left-3 flex flex-col gap-1.5 z-20">
-          <div className="flex items-center gap-2">
-            <span className="flex items-center gap-1.5 rounded-lg border border-teal/30 bg-panel/85 px-2.5 py-1 font-mono text-[11px] font-semibold text-teal backdrop-blur-md shadow-lg">
+        <div className="pointer-events-none absolute inset-x-3 top-2.5 z-20 flex flex-wrap items-center justify-between gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="glass-panel flex items-center gap-1 rounded-lg px-2.5 py-1 font-mono text-[11px] font-semibold text-teal">
               <Sparkles className="size-3 text-teal" />
-              KiCad 3D Physical Board
+              3D PCB
             </span>
             {boardDimensions && (
-              <span className="rounded-lg border border-border bg-panel/80 px-2.5 py-1 font-mono text-[11px] text-foreground/80 backdrop-blur-md shadow-lg">
-                {boardDimensions.w.toFixed(1)} × {boardDimensions.h.toFixed(1)} mm · FR4 {boardDimensions.thickness.toFixed(1)}mm
+              <span className="glass-panel rounded-lg px-2.5 py-1 font-mono text-[11px] font-medium text-foreground">
+                {boardDimensions.w.toFixed(1)}×{boardDimensions.h.toFixed(1)}×
+                {boardDimensions.thickness.toFixed(1)}mm · {boardDimensions.layers}L
               </span>
             )}
             {componentCount > 0 && (
-              <span className="flex items-center gap-1 rounded-lg border border-border/80 bg-panel/80 px-2.5 py-1 font-mono text-[11px] text-muted-foreground backdrop-blur-md shadow-lg">
+              <span className="glass-panel flex items-center gap-1 rounded-lg px-2.5 py-1 font-mono text-[10.5px] text-foreground/85">
                 <Cpu className="size-3 text-muted-foreground" />
-                {componentCount} parts
+                {componentCount}p
+                {stepLoadedCount > 0 && (
+                  <span className="rounded bg-emerald-500/18 px-1.5 py-0.5 text-[9.5px] font-semibold text-emerald-700 dark:text-emerald-400">
+                    {stepLoadedCount} STEP
+                  </span>
+                )}
+                {approxCount > 0 && (
+                  <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold text-amber-700 dark:text-amber-400">
+                    {approxCount} approx
+                  </span>
+                )}
               </span>
             )}
+          </div>
+
+          <div className="glass-panel pointer-events-auto flex items-center gap-1 rounded-xl px-1.5 py-1">
+            {(Object.keys(SOLDER_MASK_PALETTES) as SolderMaskColor[]).map((key) => {
+              const pal = SOLDER_MASK_PALETTES[key];
+              const isSelected = solderMaskColor === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  aria-label={`Set solder mask to ${pal.name}`}
+                  aria-pressed={isSelected}
+                  title={pal.name}
+                  onClick={() => handleColorChange(key)}
+                  className={cn(
+                    "size-4.5 rounded-full border transition-all duration-150",
+                    isSelected
+                      ? "scale-110 border-teal ring-2 ring-teal/40"
+                      : "border-border opacity-85 hover:scale-105 hover:opacity-100",
+                  )}
+                  style={{ backgroundColor: pal.hex }}
+                />
+              );
+            })}
+            <span className="mx-0.5 h-3.5 w-px bg-border" />
+            <button
+              type="button"
+              onClick={() => setShowLayersPanel((s) => !s)}
+              className={cn(
+                "inline-flex items-center gap-1 rounded-lg px-1.5 py-0.5 font-mono text-[10.5px] font-medium transition-colors",
+                showLayersPanel ? "bg-teal/15 text-teal" : "text-muted-foreground hover:text-foreground",
+              )}
+              title="Layer visibility & exploded stackup"
+            >
+              <SlidersHorizontal className="size-3.5" />
+              <span className="hidden sm:inline">Layers</span>
+            </button>
           </div>
         </div>
       )}
 
-      {/* ── Top-Right HUD: Solder-Mask Color Selector (Req 8) ──────── */}
-      {loadState === "ready" && (
-        <div className="absolute top-3 right-3 flex items-center gap-1.5 rounded-xl border border-border bg-panel/90 p-1.5 backdrop-blur-md shadow-md z-20">
-          <span className="hidden sm:inline font-mono text-[10px] uppercase tracking-wider text-muted-foreground px-1.5">
-            Mask
-          </span>
-          {(Object.keys(SOLDER_MASK_PALETTES) as SolderMaskColor[]).map((key) => {
-            const pal = SOLDER_MASK_PALETTES[key];
-            const isSelected = solderMaskColor === key;
-            return (
-              <button
+      {/* ── Collapsible Layers & Exploded View Drawer ──────────────── */}
+      {loadState === "ready" && showLayersPanel && (
+        <div className="glass-panel absolute top-16 right-3 z-20 max-h-[calc(100%-5rem)] w-[min(16rem,calc(100%-1.5rem))] overflow-y-auto rounded-2xl p-3.5 shadow-lg">
+          <div className="flex items-center justify-between pb-2">
+            <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-semibold text-foreground">
+              <Eye className="size-3.5 text-teal" />
+              Layers & Stackup
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowLayersPanel(false)}
+              className="rounded p-0.5 text-muted-foreground hover:text-foreground"
+              aria-label="Close layers panel"
+            >
+              <X className="size-3.5" />
+            </button>
+          </div>
+
+          <div className="mb-3 border-y border-border/70 py-2.5">
+            <div className="mb-1 flex items-center justify-between font-mono text-[10.5px]">
+              <span className="text-muted-foreground">Exploded View</span>
+              <span className="font-semibold text-teal">{explode}%</span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              step={1}
+              value={explode}
+              onChange={(e) => setExplode(Number(e.target.value))}
+              className="h-1.5 w-full cursor-pointer accent-teal-600"
+              aria-label="Exploded view separation"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            {LAYER_LABELS.map(({ key, label }) => (
+              <label
                 key={key}
-                title={pal.name}
-                onClick={() => handleColorChange(key)}
-                className={cn(
-                  "size-5 rounded-full border transition-all duration-150 relative",
-                  isSelected
-                    ? "border-teal scale-110 shadow-[0_0_8px_rgba(13,148,136,0.45)]"
-                    : "border-border hover:scale-105 hover:border-foreground/40 opacity-85 hover:opacity-100",
-                )}
-                style={{ backgroundColor: pal.hex }}
-              />
-            );
-          })}
+                className="flex cursor-pointer items-center justify-between rounded-lg px-2 py-1 font-mono text-[10.5px] text-foreground/90 transition-colors hover:bg-muted/40"
+              >
+                <span>{label}</span>
+                <input
+                  type="checkbox"
+                  checked={layers[key]}
+                  onChange={(e) => setLayers((prev) => ({ ...prev, [key]: e.target.checked }))}
+                  className="size-3.5 accent-teal-600"
+                />
+              </label>
+            ))}
+          </div>
         </div>
       )}
 
-      {/* ── Bottom-Left Navigation Tip ─────────────────────────────── */}
+      {/* ── Selected Component Inspector HUD (bottom-left) ─────────── */}
+      {loadState === "ready" && selectedSpec && (
+        <div className="glass-panel absolute bottom-12 left-3 z-20 max-h-[calc(100%-6rem)] w-[min(18rem,calc(100%-1.5rem))] overflow-y-auto rounded-2xl p-3.5 shadow-lg">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-1.5">
+                <span className="rounded bg-teal/15 px-1.5 py-0.5 font-mono text-[11px] font-bold text-teal">
+                  {selectedSpec.ref}
+                </span>
+                <span className="font-mono text-[10px] text-muted-foreground">
+                  {selectedSpec.layer} · {selectedSpec.rotation}°
+                </span>
+              </div>
+              <p className="mt-1 font-sans text-[13px] font-semibold text-foreground">
+                {selectedSpec.name}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => selectPart(null)}
+              className="rounded p-0.5 text-muted-foreground hover:text-foreground"
+              aria-label="Deselect component"
+            >
+              <X className="size-3.5" />
+            </button>
+          </div>
+
+          <div className="mt-2.5 grid grid-cols-2 gap-x-2 gap-y-1.5 border-t border-border/70 pt-2.5 font-mono text-[10.5px]">
+            <span className="text-muted-foreground">Manufacturer</span>
+            <span className="truncate text-right text-foreground">
+              {selectedSpec.manufacturer ?? "Not specified"}
+            </span>
+            <span className="text-muted-foreground">Part / MPN</span>
+            <span className="truncate text-right text-foreground">
+              {selectedSpec.mpn ?? (selectedSpec.value || "Not specified")}
+            </span>
+            <span className="text-muted-foreground">Package</span>
+            <span className="truncate text-right text-foreground">{selectedSpec.packageCode}</span>
+            <span className="text-muted-foreground">Dimensions</span>
+            <span className="text-right text-foreground">
+              {selectedSpec.dimensionsMm.w.toFixed(1)}×{selectedSpec.dimensionsMm.l.toFixed(1)}×
+              {selectedSpec.dimensionsMm.h.toFixed(1)} mm
+            </span>
+            <span className="text-muted-foreground">Position</span>
+            <span className="text-right text-foreground">
+              {selectedSpec.x_mm.toFixed(1)}, {selectedSpec.y_mm.toFixed(1)} mm
+            </span>
+          </div>
+
+          <div className="mt-2.5 rounded-lg border border-border/60 bg-background/50 px-2.5 py-1.5">
+            <span
+              className={cn(
+                "font-mono text-[9.5px] font-semibold uppercase tracking-wider",
+                selectedSpec.isApproximation ? "text-amber-600 dark:text-amber-400" : "text-emerald-600 dark:text-emerald-400",
+              )}
+            >
+              {selectedSpec.modelSource === "kicad_step"
+                ? "Official KiCad STEP"
+                : selectedSpec.isApproximation
+                  ? "Parametric Approximation"
+                  : "Exact 3D Model"}
+            </span>
+            <p className="mt-0.5 font-mono text-[9.5px] leading-snug text-muted-foreground">
+              {selectedSpec.sourceNote}
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className="mt-2.5 inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-border bg-panel px-2.5 py-1.5 font-mono text-[10.5px] font-medium text-foreground transition-colors hover:border-teal/50 hover:text-teal"
+          >
+            <Upload className="size-3.5" />
+            Attach Custom STEP / GLB Model
+          </button>
+          {customModelNotice && (
+            <p className="mt-1.5 font-mono text-[9.5px] text-muted-foreground">{customModelNotice}</p>
+          )}
+        </div>
+      )}
+
+      {/* ── Bottom-Left Navigation Hint ────────────────────────────── */}
       {loadState === "ready" && (
-        <div className="pointer-events-none absolute bottom-3 left-3 hidden sm:flex items-center gap-2 rounded-lg border border-border bg-panel/90 px-2.5 py-1 font-mono text-[10px] text-muted-foreground backdrop-blur-md shadow-sm z-20">
+        <div className="glass-panel pointer-events-none absolute bottom-3 left-3 z-20 hidden items-center gap-2 rounded-lg px-2.5 py-1 font-mono text-[10px] text-muted-foreground sm:flex">
           <Move3d className="size-3 text-teal" />
-          <span>Left-drag to 360° orbit · Right-drag to pan · Scroll to zoom</span>
+          <span>
+            {hoveredRef
+              ? `Click to inspect ${hoveredRef}`
+              : "Drag: 360° orbit · Right-drag: pan · Scroll: zoom · Click part: inspect"}
+          </span>
         </div>
       )}
 
-      {/* ── Bottom-Right Camera Presets & Controls Toolbar (Req 8, 9) ─── */}
+      {/* ── Bottom-Right Camera Presets & Tools Toolbar (compact, no scrollbar!) ── */}
       {loadState === "ready" && (
-        <div className="absolute right-3 bottom-3 flex flex-col gap-1 rounded-xl border border-border bg-panel/90 p-2 backdrop-blur-md shadow-md z-20">
+        <div className="glass-panel no-scrollbar absolute right-2.5 bottom-2.5 z-20 flex max-h-[calc(100%-3.5rem)] flex-col gap-0.5 overflow-y-auto rounded-xl p-1">
           <CanvasBtn label="Top View (F.Cu)" onClick={() => setCameraPreset("top")}>
             <ArrowUp className="size-3.5" />
           </CanvasBtn>
           <CanvasBtn label="Bottom View (B.Cu)" onClick={() => setCameraPreset("bottom")}>
             <ArrowDown className="size-3.5" />
           </CanvasBtn>
+          <CanvasBtn label="Front View" onClick={() => setCameraPreset("front")}>
+            <ArrowRight className="size-3.5" />
+          </CanvasBtn>
           <CanvasBtn label="Side Profile View" onClick={() => setCameraPreset("side")}>
-            <Layers className="size-3.5" />
+            <ArrowLeft className="size-3.5" />
           </CanvasBtn>
           <CanvasBtn label="Isometric 3D View" onClick={() => setCameraPreset("iso")}>
             <Compass className="size-3.5" />
@@ -1170,10 +1831,24 @@ export function ThreeDView() {
           <CanvasBtn label="Zoom out" onClick={() => zoomBy(1.22)}>
             <ZoomOut className="size-3.5" />
           </CanvasBtn>
-          <CanvasBtn label="Toggle wireframe" onClick={toggleWireframe}>
+          <CanvasBtn
+            label="Toggle Layers & Exploded View"
+            active={showLayersPanel}
+            onClick={() => setShowLayersPanel((s) => !s)}
+          >
+            <Layers className={cn("size-3.5", showLayersPanel && "text-teal")} />
+          </CanvasBtn>
+          <CanvasBtn
+            label={showDimensions ? "Hide CAD dimensions" : "Show CAD dimensions"}
+            active={showDimensions}
+            onClick={toggleDimensions}
+          >
+            <Ruler className={cn("size-3.5", showDimensions && "text-teal")} />
+          </CanvasBtn>
+          <CanvasBtn label="Toggle wireframe" active={wireframe} onClick={toggleWireframe}>
             <Box className={cn("size-3.5", wireframe && "text-teal")} />
           </CanvasBtn>
-          <CanvasBtn label="Reset camera" onClick={resetCamera}>
+          <CanvasBtn label="Reset camera" onClick={() => setCameraPreset("iso")}>
             <RotateCcw className="size-3.5" />
           </CanvasBtn>
         </div>
